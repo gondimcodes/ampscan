@@ -575,4 +575,106 @@ mod tests {
         assert!(tmp_pdf.exists());
         let _ = std::fs::remove_file(&tmp_pdf);
     }
+
+    #[test]
+    fn test_generate_pdf_handles_all_port_statuses_and_php_advisory() {
+        let mut report = ScanReport::new(
+            "test_scan_all_statuses".to_string(),
+            vec!["192.0.2.0/24".to_string()],
+        );
+        let ip_vuln: IpAddr = "192.0.2.10".parse().unwrap();
+        let ip_safe: IpAddr = "192.0.2.20".parse().unwrap();
+        let ip_silent: IpAddr = "192.0.2.30".parse().unwrap();
+
+        report.results = vec![
+            ProbeResult {
+                ip: ip_vuln,
+                port: 80,
+                protocol: "tcp".to_string(),
+                service_name: "HTTP".to_string(),
+                description: "PHP/8.2.20 detected (vulnerable to CVE-2026-109618)".to_string(),
+                status: PortStatus::Open,
+                response_time_ms: Some(12),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip: ip_vuln,
+                port: 53,
+                protocol: "udp".to_string(),
+                service_name: "DNS".to_string(),
+                description: "Open DNS resolver".to_string(),
+                status: PortStatus::Open,
+                response_time_ms: Some(8),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip: ip_safe,
+                port: 123,
+                protocol: "udp".to_string(),
+                service_name: "NTP".to_string(),
+                description: "NTP monlist protected".to_string(),
+                status: PortStatus::OpenProtected,
+                response_time_ms: Some(14),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip: ip_safe,
+                port: 443,
+                protocol: "tcp".to_string(),
+                service_name: "HTTPS".to_string(),
+                description: "No PHP header".to_string(),
+                status: PortStatus::OpenNoPhp,
+                response_time_ms: Some(18),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip: ip_safe,
+                port: 161,
+                protocol: "udp".to_string(),
+                service_name: "SNMP".to_string(),
+                description: "SNMP".to_string(),
+                status: PortStatus::Closed,
+                response_time_ms: None,
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip: ip_silent,
+                port: 11211,
+                protocol: "udp".to_string(),
+                service_name: "Memcached".to_string(),
+                description: "Memcached".to_string(),
+                status: PortStatus::Inconclusive,
+                response_time_ms: None,
+                timestamp: Utc::now(),
+            },
+        ];
+        report.total_ips = 3;
+        report.total_probes = report.results.len();
+        report.check_php = true;
+        report.http_host = Some("vhost.example.com".to_string());
+        report.finalize();
+
+        assert!(report.has_vulnerable_php());
+        assert_eq!(report.vulnerable_results().len(), 2);
+        assert_eq!(report.detected_results().len(), 4);
+
+        let config = AppConfig::default();
+        let tmp_pdf = std::env::temp_dir().join(format!(
+            "test_ampscan_all_statuses_{}.pdf",
+            uuid::Uuid::new_v4()
+        ));
+        let tmp_path = tmp_pdf.to_string_lossy().to_string();
+
+        let res = generate_pdf(
+            &report,
+            &tmp_path,
+            Some("Homolog Client"),
+            Some("SecOps"),
+            &config,
+        );
+        assert!(res.is_ok(), "PDF generation failed: {:?}", res.err());
+        let meta = std::fs::metadata(&tmp_pdf).unwrap();
+        assert!(meta.len() > 0);
+        let _ = std::fs::remove_file(&tmp_pdf);
+    }
 }

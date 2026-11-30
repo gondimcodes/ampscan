@@ -18,7 +18,7 @@ pub fn get_manual_command(service: &str, port: u16, protocol: &str) -> String {
         "ARMS" => "printf '\\x00\\x14\\x00\\x01\\x03' | nc -u -w 3 <IP> 3283 | xxd".to_string(),
         "MS-RDPEUDP" | "RDPEUDP" | "RDP-UDP" => "printf '\\x00\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x12\\x34\\x56\\x78\\xb0\\x04\\xb0\\x04' | nc -u -w 3 <IP> 3389 | xxd".to_string(),
         "WS-DISCOVERY" | "WSDISCOVERY" | "WS-DISCOVER" => "printf '\\x3c\\xaa\\x3e\\x0a' | nc -u -w 3 <IP> 3702 | xxd".to_string(),
-        "SIP" | "VOIP" => "printf 'OPTIONS sip:ping@<IP> SIP/2.0\\r\\nVia: SIP/2.0/UDP <IP>:5060;branch=z9hG4bK-1\\r\\nMax-Forwards: 70\\r\\nFrom: <sip:ping@<IP>>;tag=1\\r\\nTo: <sip:ping@<IP>>\\r\\nCall-ID: 1@<IP>\\r\\nCSeq: 1 OPTIONS\\r\\nContent-Length: 0\\r\\n\\r\\n' | nc -u -w 3 <IP> 5060".to_string(),
+        "SIP" | "VOIP" => "printf 'OPTIONS sip:ping@target SIP/2.0\\r\\nVia: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-ampscan-1\\r\\nMax-Forwards: 70\\r\\nFrom: <sip:scanner@ampscan>;tag=ampscan1\\r\\nTo: <sip:ping@target>\\r\\nCall-ID: 1-ampscan@127.0.0.1\\r\\nCSeq: 1 OPTIONS\\r\\nAccept: application/sdp\\r\\nContent-Length: 0\\r\\n\\r\\n' | nc -u -w 3 <IP> 5060".to_string(),
         "MDNS" => {
             "dig +short +norecurse +noedns -p 5353 @<IP> -t PTR _services._dns-sd._udp.local"
                 .to_string()
@@ -40,5 +40,53 @@ pub fn get_manual_command(service: &str, port: u16, protocol: &str) -> String {
                 format!("echo 'test' | nc -u -w 3 <IP> {} | xxd", port)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_all_default_ports_and_web_have_posix_manual_procedures() {
+        let ports = crate::db::default_ports::get_default_ports();
+        assert_eq!(ports.len(), 23);
+
+        for p in &ports {
+            let cmd = get_manual_command(&p.name, p.port, &p.protocol);
+            assert!(
+                !cmd.trim().is_empty(),
+                "Empty manual command for {}",
+                p.name
+            );
+            assert!(
+                cmd.contains("<IP>"),
+                "Manual command for {} missing <IP> placeholder: {}",
+                p.name,
+                cmd
+            );
+            assert!(
+                !cmd.contains("echo -ne"),
+                "Non-POSIX 'echo -ne' found in command for {}: {}",
+                p.name,
+                cmd
+            );
+        }
+
+        let mdns = get_manual_command("mDNS", 5353, "udp");
+        assert!(mdns.contains("+norecurse") && mdns.contains("+noedns"));
+
+        let dns = get_manual_command("DNS", 53, "udp");
+        assert!(dns.contains("-t A") && !dns.contains("-t ANY"));
+
+        let dvr = get_manual_command("DVR-DHCPDiscover", 37810, "udp");
+        assert!(dvr.contains("printf '\\xff'"));
+
+        let sip = get_manual_command("SIP", 5060, "udp");
+        assert!(sip.contains("Via: SIP/2.0/UDP 127.0.0.1:5060"));
+        assert!(sip.contains("Accept: application/sdp"));
+
+        assert!(get_manual_command("HTTP", 80, "tcp").contains("curl"));
+        assert!(get_manual_command("HTTPS", 443, "tcp").contains("curl -kI"));
     }
 }

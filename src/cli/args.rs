@@ -189,7 +189,7 @@ pub enum ScanCommands {
         /// Output PDF report file path
         #[arg(short, long, default_value = "ampscan_report.pdf")]
         output: String,
-        /// Manual CIDR prefix to test directly (ignores database and skips PDF)
+        /// Manual CIDR prefix to test directly (uses default ports unless --db-path is set)
         #[arg(long)]
         prefix: Option<String>,
         /// Request PDF report generation

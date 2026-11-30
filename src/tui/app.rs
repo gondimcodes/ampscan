@@ -85,7 +85,7 @@ pub struct App {
 
     // Form inputs
     pub db_path: String,
-    pub db_key: String,
+    pub db_key: zeroize::Zeroizing<String>,
     pub single_ip_input: String,
     pub concurrency_input: String,
     pub timeout_input: String,
@@ -107,7 +107,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         db_path: String,
-        db_key: String,
+        db_key: zeroize::Zeroizing<String>,
         concurrency: usize,
         timeout: u64,
         retries: usize,
@@ -301,7 +301,7 @@ mod tests {
     fn test_toggle_check_php_updates_port_database_dynamically() {
         let mut app = App::new(
             "test.db".to_string(),
-            "test_key".to_string(),
+            zeroize::Zeroizing::new("test_key".to_string()),
             256,
             3,
             2,
@@ -375,7 +375,7 @@ mod tests {
     fn test_findings_viewport_free_scrolling_and_page_nav() {
         let mut app = App::new(
             "test.db".to_string(),
-            "test_key".to_string(),
+            zeroize::Zeroizing::new("test_key".to_string()),
             256,
             3,
             2,
@@ -449,7 +449,7 @@ mod tests {
 
         let mut app = App::new(
             "test.db".to_string(),
-            "test_key".to_string(),
+            zeroize::Zeroizing::new("test_key".to_string()),
             256,
             3,
             2,

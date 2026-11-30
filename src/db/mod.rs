@@ -46,10 +46,40 @@ pub fn open_database(path: &str, key: &str) -> Result<DbConn> {
     // Performance: enable WAL mode
     conn.pragma_update(None, "journal_mode", "WAL").ok();
 
+    restrict_db_permissions(path)?;
+
     let conn = Arc::new(Mutex::new(conn));
     run_migrations(&conn)?;
     port_repo::seed_default_ports(&conn)?;
+    restrict_db_permissions(path)?;
     Ok(conn)
+}
+
+#[cfg(unix)]
+fn restrict_db_permissions(path: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if path == ":memory:" {
+        return Ok(());
+    }
+    let perms = std::fs::Permissions::from_mode(0o600);
+    for candidate in [
+        path.to_string(),
+        format!("{}-wal", path),
+        format!("{}-shm", path),
+    ] {
+        let p = std::path::Path::new(&candidate);
+        if p.exists() {
+            std::fs::set_permissions(p, perms.clone())
+                .with_context(|| format!("Failed to set 0600 permissions on '{}'", candidate))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_db_permissions(_path: &str) -> Result<()> {
+    Ok(())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -185,4 +215,107 @@ pub fn get_db_key() -> Result<String> {
 /// Call this after the key is no longer needed (e.g., after open_database returns).
 pub fn zeroize_key(key: &mut String) {
     key.zeroize();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_db_path(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "ampscan_test_{}_{}.db",
+            label,
+            uuid::Uuid::new_v4()
+        ))
+    }
+
+    fn cleanup_db_files(path: &std::path::Path) {
+        let s = path.to_string_lossy();
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(format!("{}-wal", s));
+        let _ = std::fs::remove_file(format!("{}-shm", s));
+    }
+
+    #[test]
+    fn test_open_database_creates_schema_and_rejects_wrong_key() {
+        let path = temp_db_path("schema");
+        let path_str = path.to_string_lossy().to_string();
+
+        {
+            let conn = open_database(&path_str, "strong_test_key_123456").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+            let ports = port_repo::list_ports(&conn).unwrap();
+            assert_eq!(ports.len(), default_ports::DEFAULT_PORTS.len());
+
+            let c = lock_db(&conn).unwrap();
+            let schema_ver: i64 = c
+                .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(schema_ver, 1);
+        }
+
+        // Reopening with wrong key must fail SQLCipher verification
+        let wrong_res = open_database(&path_str, "completely_wrong_key");
+        assert!(wrong_res.is_err());
+
+        cleanup_db_files(&path);
+    }
+
+    #[test]
+    fn test_lock_db_returns_err_on_poisoned_mutex() {
+        let conn = Connection::open_in_memory().unwrap();
+        let db: DbConn = Arc::new(Mutex::new(conn));
+        let db_clone = Arc::clone(&db);
+
+        let handle = std::thread::spawn(move || {
+            let _guard = db_clone.lock().unwrap();
+            panic!("intentional panic to poison mutex");
+        });
+        assert!(handle.join().is_err());
+
+        let err = lock_db(&db).unwrap_err();
+        assert!(err.to_string().contains("poisoned"));
+    }
+
+    #[test]
+    fn test_prefix_and_user_crud_with_cidr_bounds() {
+        let path = temp_db_path("crud");
+        let path_str = path.to_string_lossy().to_string();
+        let conn = open_database(&path_str, "crud_test_key_123456").unwrap();
+
+        // Prefix validation bounds
+        assert!(prefix_repo::insert_prefix(&conn, "10.0.0.0/15", "too large v4").is_err());
+        assert!(prefix_repo::insert_prefix(&conn, "2001:db8::/111", "too large v6").is_err());
+        assert!(prefix_repo::insert_prefix(&conn, "192.0.2.0/24", &"x".repeat(256)).is_err());
+
+        let p4_id = prefix_repo::insert_prefix(&conn, "192.0.2.0/24", "TEST-NET-1").unwrap();
+        let p6_id = prefix_repo::insert_prefix(&conn, "2001:db8::/120", "DOC-V6").unwrap();
+        assert_eq!(prefix_repo::get_enabled_prefixes(&conn).unwrap().len(), 2);
+
+        prefix_repo::toggle_prefix(&conn, p4_id, false).unwrap();
+        assert_eq!(prefix_repo::get_enabled_prefixes(&conn).unwrap().len(), 1);
+
+        prefix_repo::delete_prefix(&conn, p4_id).unwrap();
+        prefix_repo::delete_prefix(&conn, p6_id).unwrap();
+        assert!(prefix_repo::list_prefixes(&conn).unwrap().is_empty());
+
+        // User creation, authentication, and last-admin protection
+        assert!(!user_repo::has_users(&conn).unwrap());
+        let uid = user_repo::create_user(&conn, "admin", "SuperSecret123!").unwrap();
+        assert!(user_repo::has_users(&conn).unwrap());
+        assert!(user_repo::authenticate(&conn, "admin", "SuperSecret123!").is_ok());
+        assert!(user_repo::authenticate(&conn, "admin", "wrong_pass").is_err());
+        assert!(user_repo::delete_user(&conn, uid).is_err());
+
+        drop(conn);
+        cleanup_db_files(&path);
+    }
 }

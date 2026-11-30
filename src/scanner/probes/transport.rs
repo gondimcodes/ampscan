@@ -5,7 +5,7 @@
 
 use crate::scanner::result::PortStatus;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpStream, UdpSocket};
 
@@ -18,8 +18,8 @@ pub async fn send_udp_probe(
     retries: usize,
 ) -> io::Result<Option<(Vec<u8>, Duration)>> {
     let bind_addr: SocketAddr = match ip {
-        IpAddr::V4(_) => "0.0.0.0:0".parse().unwrap(),
-        IpAddr::V6(_) => "[::]:0".parse().unwrap(),
+        IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+        IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
     };
 
     let max_attempts = retries + 1;

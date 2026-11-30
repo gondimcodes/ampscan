@@ -60,7 +60,7 @@ pub async fn run_scan_with_channel(
     ports: Vec<Port>,
     prefixes: Vec<Prefix>,
     config: &ScanConfig,
-    tx: Option<tokio::sync::mpsc::UnboundedSender<crate::tui::app::TuiEvent>>,
+    tx: Option<tokio::sync::mpsc::Sender<crate::tui::app::TuiEvent>>,
 ) -> Result<ScanReport> {
     // ── 0. Inject PHP2Shell audit ports (80 and 443) if enabled ───────────
     let mut ports = ports;
@@ -103,10 +103,7 @@ pub async fn run_scan_with_channel(
         let net: IpNet = if let Ok(n) = prefix.prefix.parse::<IpNet>() {
             n
         } else if let Ok(ip) = prefix.prefix.parse::<IpAddr>() {
-            match ip {
-                IpAddr::V4(ip4) => IpNet::V4(ipnet::Ipv4Net::new(ip4, 32).unwrap()),
-                IpAddr::V6(ip6) => IpNet::V6(ipnet::Ipv6Net::new(ip6, 128).unwrap()),
-            }
+            IpNet::from(ip)
         } else {
             anyhow::bail!("Invalid prefix: {}", prefix.prefix);
         };
@@ -153,7 +150,9 @@ pub async fn run_scan_with_channel(
     let total_probes = total_ips * ports.len();
 
     if let Some(ref sender) = tx {
-        let _ = sender.send(crate::tui::app::TuiEvent::ScanStarted(total_probes));
+        let _ = sender
+            .send(crate::tui::app::TuiEvent::ScanStarted(total_probes))
+            .await;
     }
 
     let mut report = ScanReport::new(Uuid::new_v4().to_string(), prefix_strings);
@@ -215,9 +214,11 @@ pub async fn run_scan_with_channel(
                             }
                         }
                         if let Some(ref sender) = tx {
-                            let _ = sender.send(crate::tui::app::TuiEvent::ProbeCompleted(
-                                probe_result.clone(),
-                            ));
+                            let _ = sender
+                                .send(crate::tui::app::TuiEvent::ProbeCompleted(
+                                    probe_result.clone(),
+                                ))
+                                .await;
                         }
                         if let Some(silent_ip) =
                             record_probe_for_ip(&mut ip_state, port_count, &probe_result)
@@ -243,7 +244,7 @@ pub async fn run_scan_with_channel(
             }
 
             // Drain completed ICMP probes continuously in parallel
-            drain_completed_icmp(&mut icmp_join_set, &mut icmp_alive, tx.as_ref());
+            drain_completed_icmp(&mut icmp_join_set, &mut icmp_alive, tx.as_ref()).await;
 
             // Block (cooperatively) until a concurrency slot is available.
             // Tokio schedules other tasks while we wait, including running probes.
@@ -281,9 +282,11 @@ pub async fn run_scan_with_channel(
                     }
                 }
                 if let Some(ref sender) = tx {
-                    let _ = sender.send(crate::tui::app::TuiEvent::ProbeCompleted(
-                        probe_result.clone(),
-                    ));
+                    let _ = sender
+                        .send(crate::tui::app::TuiEvent::ProbeCompleted(
+                            probe_result.clone(),
+                        ))
+                        .await;
                 }
                 if let Some(silent_ip) =
                     record_probe_for_ip(&mut ip_state, port_count, &probe_result)
@@ -312,7 +315,9 @@ pub async fn run_scan_with_channel(
             if let Ok((ip, true)) = res {
                 icmp_alive.insert(ip);
                 if let Some(ref sender) = tx {
-                    let _ = sender.send(crate::tui::app::TuiEvent::HostsAlive(vec![ip]));
+                    let _ = sender
+                        .send(crate::tui::app::TuiEvent::HostsAlive(vec![ip]))
+                        .await;
                 }
             }
         }
@@ -414,16 +419,18 @@ fn record_probe_for_ip(
     None
 }
 
-fn drain_completed_icmp(
+async fn drain_completed_icmp(
     icmp_join_set: &mut tokio::task::JoinSet<(IpAddr, bool)>,
     icmp_alive: &mut std::collections::HashSet<IpAddr>,
-    tx: Option<&tokio::sync::mpsc::UnboundedSender<crate::tui::app::TuiEvent>>,
+    tx: Option<&tokio::sync::mpsc::Sender<crate::tui::app::TuiEvent>>,
 ) {
     while let Some(res) = icmp_join_set.try_join_next() {
         if let Ok((ip, true)) = res {
             icmp_alive.insert(ip);
             if let Some(sender) = tx {
-                let _ = sender.send(crate::tui::app::TuiEvent::HostsAlive(vec![ip]));
+                let _ = sender
+                    .send(crate::tui::app::TuiEvent::HostsAlive(vec![ip]))
+                    .await;
             }
         }
     }
@@ -462,7 +469,7 @@ pub async fn scan_single_ip_with_channel(
     ip: IpAddr,
     ports: Vec<Port>,
     config: &ScanConfig,
-    tx: Option<tokio::sync::mpsc::UnboundedSender<crate::tui::app::TuiEvent>>,
+    tx: Option<tokio::sync::mpsc::Sender<crate::tui::app::TuiEvent>>,
 ) -> Result<Vec<ProbeResult>> {
     scan_target_with_channel(&ip.to_string(), ports, config, tx).await
 }
@@ -471,7 +478,7 @@ pub async fn scan_target_with_channel(
     target: &str,
     ports: Vec<Port>,
     config: &ScanConfig,
-    tx: Option<tokio::sync::mpsc::UnboundedSender<crate::tui::app::TuiEvent>>,
+    tx: Option<tokio::sync::mpsc::Sender<crate::tui::app::TuiEvent>>,
 ) -> Result<Vec<ProbeResult>> {
     let target = target.trim();
     let ips: Vec<IpAddr> = if let Ok(ip) = IpAddr::from_str(target) {

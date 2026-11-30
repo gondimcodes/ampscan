@@ -330,9 +330,13 @@ pub fn validate_udp_response(probe_type: &str, resp: &[u8]) -> bool {
             resp.len() >= 24 && resp[0] == 0x02 && (resp[1] == 0x01 || resp[1] == 0x02)
         }
         "sip" => {
-            // SIP response starts with "SIP/2.0 " or contains SIP status / headers
+            // SIP status-line response (e.g. "SIP/2.0 200 OK", "SIP/2.0 476 ...")
+            // Reject echoed OPTIONS requests and ICMP/IP reflection headers.
+            if is_ip_reflection_header(resp) {
+                return false;
+            }
             let resp_str = String::from_utf8_lossy(resp);
-            resp_str.contains("SIP/2.0") || resp_str.contains("CSeq:")
+            resp_str.starts_with("SIP/2.0 ")
         }
         "rdpeudp" => {
             // MS-RDPEUDP SYN+ACK response:
@@ -439,5 +443,27 @@ mod tests {
         // Valid mDNS response (arbitrary TXID per RFC 6762 §18.1, QR=1 AA=1, NOERROR, ANCOUNT=1)
         let valid = [0x02, 0x08, 0x84, 0x00, 0, 1, 0, 1, 0, 0, 0, 0];
         assert!(validate_udp_response("mdns", &valid));
+    }
+
+    #[test]
+    fn test_sip_validation_rejects_echo_and_reflection_accepts_status_line() {
+        // Echoed OPTIONS request must fail
+        let echoed_req = b"OPTIONS sip:ping@target SIP/2.0\r\nCSeq: 1 OPTIONS\r\n\r\n";
+        assert!(!validate_udp_response("sip", echoed_req));
+
+        // IPv4-prefixed ICMP reflection containing SIP/2.0 must fail
+        let mut ip_reflected = vec![0x45u8; 20];
+        ip_reflected.extend_from_slice(b"SIP/2.0 200 OK\r\n");
+        assert!(!validate_udp_response("sip", &ip_reflected));
+
+        // Genuine SIP status-line responses (200 OK / 476 Unresolvable destination) must pass
+        assert!(validate_udp_response(
+            "sip",
+            b"SIP/2.0 476 Unresolvable destination (476/TM)\r\nCSeq: 1 OPTIONS\r\n\r\n"
+        ));
+        assert!(validate_udp_response(
+            "sip",
+            b"SIP/2.0 200 OK\r\nCSeq: 1 OPTIONS\r\n\r\n"
+        ));
     }
 }

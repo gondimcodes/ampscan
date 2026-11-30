@@ -643,4 +643,26 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn test_validate_http_host_rejects_control_chars_paths_and_oversized() {
+        assert!(validate_http_host("host.example\t80").is_err());
+        assert!(validate_http_host("host.example\0").is_err());
+        assert!(validate_http_host("host.example/admin").is_err());
+        assert!(validate_http_host("host.example?a=1").is_err());
+        assert!(validate_http_host(&"a".repeat(256)).is_err());
+        assert!(validate_http_host(&"a".repeat(255)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_read_http_headers_truncates_at_8kb_without_delimiter() {
+        let (mut client, mut server) = tokio::io::duplex(16384);
+        tokio::spawn(async move {
+            let chunk = vec![b'A'; 12 * 1024];
+            let _ = server.write_all(&chunk).await;
+        });
+
+        let raw = read_http_headers(&mut client, Duration::from_millis(500)).await;
+        assert_eq!(raw.len(), 8192);
+    }
 }

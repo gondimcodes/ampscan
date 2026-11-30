@@ -15,6 +15,8 @@ use std::str::FromStr;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+const TUI_EVENT_CHANNEL_CAPACITY: usize = 4096;
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_tui(
     db_path: String,
@@ -28,8 +30,18 @@ pub async fn run_tui(
     check_php: bool,
     http_host: Option<String>,
 ) -> anyhow::Result<()> {
-    // Read database encryption key once at startup before removing it from env
-    let db_key = crate::db::get_db_key().unwrap_or_default();
+    // Validate and read database encryption key + preload data BEFORE entering raw terminal mode
+    if !std::path::Path::new(&db_path).exists() {
+        anyhow::bail!(
+            "Database file '{}' not found. Run 'ampscan init' first.",
+            db_path
+        );
+    }
+    let db_key = zeroize::Zeroizing::new(crate::db::get_db_key()?);
+    let initial_conn = crate::db::open_database(&db_path, &db_key)?;
+    let initial_prefixes = crate::db::prefix_repo::get_enabled_prefixes(&initial_conn)?;
+    let initial_ports = crate::db::port_repo::get_enabled_ports(&initial_conn)?;
+    drop(initial_conn);
 
     // Setup terminal
     enable_raw_mode()?;
@@ -38,10 +50,10 @@ pub async fn run_tui(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    // Create app state with persistent db_key and CLI parameters
+    // Create app state with persistent Zeroizing db_key and CLI parameters
     let mut app = App::new(
         db_path.clone(),
-        db_key.clone(),
+        db_key,
         concurrency,
         timeout,
         retries,
@@ -53,19 +65,12 @@ pub async fn run_tui(
         http_host,
     );
 
-    // Load prefixes and ports from DB on startup
-    if let Ok(conn) = crate::db::open_database(&db_path, &db_key) {
-        if let Ok(prefixes) = crate::db::prefix_repo::get_enabled_prefixes(&conn) {
-            app.prefixes = prefixes;
-        }
-        if let Ok(ports) = crate::db::port_repo::get_enabled_ports(&conn) {
-            app.ports = ports;
-            app.sync_php_ports();
-        }
-    }
+    app.prefixes = initial_prefixes;
+    app.ports = initial_ports;
+    app.sync_php_ports();
 
-    // Channel for background scan events
-    let (tx, mut rx) = mpsc::unbounded_channel::<TuiEvent>();
+    // Bounded channel for background scan events (prevents unbounded RAM growth)
+    let (tx, mut rx) = mpsc::channel::<TuiEvent>(TUI_EVENT_CHANNEL_CAPACITY);
 
     // Main TUI Event Loop
     loop {
@@ -204,10 +209,12 @@ pub async fn run_tui(
                                 let conn = match conn_res {
                                     Ok(ref mut c) => c,
                                     Err(e) => {
-                                        let _ = tx.send(TuiEvent::ScanError(format!(
-                                            "DB open error: {}",
-                                            e
-                                        )));
+                                        let _ = tx
+                                            .send(TuiEvent::ScanError(format!(
+                                                "DB open error: {}",
+                                                e
+                                            )))
+                                            .await;
                                         return;
                                     }
                                 };
@@ -215,10 +222,12 @@ pub async fn run_tui(
                                 let ports = match crate::db::port_repo::get_enabled_ports(conn) {
                                     Ok(p) => p,
                                     Err(e) => {
-                                        let _ = tx.send(TuiEvent::ScanError(format!(
-                                            "DB port error: {}",
-                                            e
-                                        )));
+                                        let _ = tx
+                                            .send(TuiEvent::ScanError(format!(
+                                                "DB port error: {}",
+                                                e
+                                            )))
+                                            .await;
                                         return;
                                     }
                                 };
@@ -239,9 +248,9 @@ pub async fn run_tui(
                                 )
                                 .await
                                 {
-                                    let _ = tx.send(TuiEvent::ScanError(e.to_string()));
+                                    let _ = tx.send(TuiEvent::ScanError(e.to_string())).await;
                                 } else {
-                                    let _ = tx.send(TuiEvent::ScanFinished);
+                                    let _ = tx.send(TuiEvent::ScanFinished).await;
                                 }
                             });
                         }
@@ -272,7 +281,8 @@ pub async fn run_tui(
                                 Ok(ref mut c) => c,
                                 Err(e) => {
                                     let _ = tx
-                                        .send(TuiEvent::ScanError(format!("DB open error: {}", e)));
+                                        .send(TuiEvent::ScanError(format!("DB open error: {}", e)))
+                                        .await;
                                     return;
                                 }
                             };
@@ -281,7 +291,8 @@ pub async fn run_tui(
                                 Ok(p) => p,
                                 Err(e) => {
                                     let _ = tx
-                                        .send(TuiEvent::ScanError(format!("DB port error: {}", e)));
+                                        .send(TuiEvent::ScanError(format!("DB port error: {}", e)))
+                                        .await;
                                     return;
                                 }
                             };
@@ -290,18 +301,22 @@ pub async fn run_tui(
                             {
                                 Ok(p) => p,
                                 Err(e) => {
-                                    let _ = tx.send(TuiEvent::ScanError(format!(
-                                        "DB prefix error: {}",
-                                        e
-                                    )));
+                                    let _ = tx
+                                        .send(TuiEvent::ScanError(format!(
+                                            "DB prefix error: {}",
+                                            e
+                                        )))
+                                        .await;
                                     return;
                                 }
                             };
 
                             if prefixes.is_empty() {
-                                let _ = tx.send(TuiEvent::ScanError(
-                                    "No enabled prefixes found in database".to_string(),
-                                ));
+                                let _ = tx
+                                    .send(TuiEvent::ScanError(
+                                        "No enabled prefixes found in database".to_string(),
+                                    ))
+                                    .await;
                                 return;
                             }
 
@@ -321,9 +336,9 @@ pub async fn run_tui(
                             )
                             .await
                             {
-                                let _ = tx.send(TuiEvent::ScanError(e.to_string()));
+                                let _ = tx.send(TuiEvent::ScanError(e.to_string())).await;
                             } else {
-                                let _ = tx.send(TuiEvent::ScanFinished);
+                                let _ = tx.send(TuiEvent::ScanFinished).await;
                             }
                         });
                     }

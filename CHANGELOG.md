@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.8] - 2026-11-30
+
+### Security
+- **SQLCipher File Permissions (`0600`)**:
+  - Added `restrict_db_permissions()` in `src/db/mod.rs` (`#[cfg(unix)]`) to enforce `0600` permissions on the `.db` file and its `-wal` / `-shm` companion files during `open_database()`.
+- **TUI Secret Zeroization & Pre-Startup Validation**:
+  - Switched `App::db_key` to `zeroize::Zeroizing<String>` (`src/tui/app.rs`) and validated `AMPSCAN_DB_KEY` / database opening prior to entering terminal raw mode (`src/tui/mod.rs`), failing cleanly instead of opening an empty TUI on missing/invalid keys.
+- **Bounded TUI Event Channel**:
+  - Replaced `mpsc::unbounded_channel` with bounded `mpsc::channel(4096)` (`TUI_EVENT_CHANNEL_CAPACITY`) for `TuiEvent` streaming across `src/tui/mod.rs` and `src/scanner/mod.rs`.
+
+### Fixed
+- **SIP Validator & PDF Manual Command Alignment (`5060/udp`)**:
+  - Hardened `validate_udp_response("sip", ...)` in `src/scanner/probes/validate.rs` to reject IP/ICMP reflections (`0x4x`/`0x6x`) and echoed `OPTIONS` requests, requiring a genuine `SIP/2.0 ` status line.
+  - Updated `SIP` manual command in `src/report/procedures.rs` to match `build_sip_payload()` (`Via: SIP/2.0/UDP 127.0.0.1:5060`, `sip:ping@target`, `Accept: application/sdp`), preventing loop-detection drops on Kamailio/OpenSIPS proxies.
+- **Production Panic Removal & CLI Help Accuracy**:
+  - Removed residual `.unwrap()` calls in `src/scanner/probes/transport.rs` (`Ipv4Addr::UNSPECIFIED` / `Ipv6Addr::UNSPECIFIED`) and `src/scanner/mod.rs` (`IpNet::from(ip)`).
+  - Updated `--prefix` help text in `src/cli/args.rs` to accurately reflect default ports vs `--db-path`.
+
+### Tests
+- Expanded unit test suite from `47` to `55` passing tests:
+  - `src/db/mod.rs`: SQLCipher schema creation, `0600` permissions check, wrong-key rejection, `lock_db` poison recovery, and prefix/user CRUD bounds.
+  - `src/scanner/probes/http.rs`: `validate_http_host` control-char/path/length bounds and `8192`-byte header truncation.
+  - `src/report/procedures.rs` & `src/report/mod.rs`: POSIX verification across all 23 default ports + HTTP/HTTPS and full `PortStatus` PDF generation coverage.
+  - `src/scanner/probes/validate.rs`: SIP echo/reflection rejection and status-line regression test.
+
 ## [1.5.7] - 2026-11-26
 
 ### Added
