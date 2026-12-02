@@ -230,8 +230,12 @@ pub fn generate_pdf(
     w.text("Executive Summary", HEADING_SIZE, HEADING_LH, true);
     w.hline();
 
-    let vuln_count = report.vulnerable_results().len();
+    let vuln_results = report.vulnerable_results();
+    let vuln_count = vuln_results.len();
     let vuln_ips = report.vulnerable_ips();
+    let prot_results = report.protected_results();
+    let prot_count = prot_results.len();
+    let prot_ips = report.protected_ips();
 
     w.text(
         &format!("Vulnerable ports found: {}", vuln_count),
@@ -245,11 +249,26 @@ pub fn generate_pdf(
         SUBHEADING_LH,
         true,
     );
+    w.text(
+        &format!("Open/Protected ports found: {}", prot_count),
+        SUBHEADING_SIZE,
+        SUBHEADING_LH,
+        true,
+    );
+    w.text(
+        &format!(
+            "IPs with at least one open/protected port: {}",
+            prot_ips.len()
+        ),
+        SUBHEADING_SIZE,
+        SUBHEADING_LH,
+        true,
+    );
 
-    if vuln_count == 0 {
+    if vuln_count == 0 && prot_count == 0 {
         w.skip(10.0);
         w.text(
-            "No vulnerable amplification ports were found in the tested prefixes.",
+            "No vulnerable or open/protected amplification ports were found in the tested prefixes.",
             BODY_SIZE,
             BODY_LH,
             false,
@@ -258,117 +277,60 @@ pub fn generate_pdf(
         return Ok(());
     }
 
-    // ── Breakdown by Service ───────────────────────────────────────
-    w.skip(10.0);
-    w.text(
-        "Distribution by Service",
-        SUBHEADING_SIZE,
-        SUBHEADING_LH,
-        true,
-    );
-    w.skip(3.0);
-
-    let by_service = report.vulnerable_by_service();
-
-    // Table header
-    w.ensure_space(BODY_LH * 2.0);
-    w.text_at("Service", BODY_SIZE, MARGIN, true);
-    w.text_at("Occurrences", BODY_SIZE, MARGIN + 60.0, true);
-    w.skip(BODY_LH);
-    w.hline();
-
-    for (service, count) in &by_service {
-        w.ensure_space(BODY_LH + 2.0);
-        w.text_at(service, BODY_SIZE, MARGIN, false);
-        w.text_at(&count.to_string(), BODY_SIZE, MARGIN + 60.0, false);
-        w.skip(BODY_LH);
-    }
-
-    // ── Per-Port Detail Section ────────────────────────────────────
-    w.new_page();
-    w.text("Vulnerable Port Details", HEADING_SIZE, HEADING_LH, true);
-    w.hline();
-
-    // Group vulnerable results by (port, protocol, service_name) -> (description, set of IPs)
-    let mut by_port: std::collections::BTreeMap<
-        (u16, String, String),
-        (String, std::collections::BTreeSet<std::net::IpAddr>),
-    > = std::collections::BTreeMap::new();
-
-    for r in report.vulnerable_results() {
-        let key = (r.port, r.protocol.to_uppercase(), r.service_name.clone());
-        let base_desc = r
-            .description
-            .split(" [")
-            .next()
-            .unwrap_or(&r.description)
-            .to_string();
-        let entry = by_port
-            .entry(key)
-            .or_insert_with(|| (base_desc, std::collections::BTreeSet::new()));
-        entry.1.insert(r.ip);
-    }
-
-    for ((port, protocol, service), (description, ips)) in &by_port {
-        w.ensure_space(SUBHEADING_LH * 2.0 + SMALL_LH * 2.0);
-        w.skip(4.0);
-
-        let header = format!(
-            "Port: {}/{} ({}) - {}",
-            port, protocol, service, description
-        );
-        let header_lines = wrap_text(&header, 75);
-        for line in &header_lines {
-            w.text(line, SUBHEADING_SIZE, SUBHEADING_LH, true);
-        }
-
-        for ip in ips {
-            w.ensure_space(SMALL_LH + 1.0);
-            w.text(&format!("  * {}", ip), SMALL_SIZE, SMALL_LH, false);
-        }
-    }
-
-    // ── Per-IP Detail Section ──────────────────────────────────────
-    w.new_page();
-    w.text("Vulnerable IP Details", HEADING_SIZE, HEADING_LH, true);
-    w.hline();
-
-    for vuln_ip in &vuln_ips {
-        w.ensure_space(SUBHEADING_LH + BODY_LH * 3.0);
-        w.skip(4.0);
+    if vuln_count == 0 {
+        w.skip(8.0);
         w.text(
-            &format!("IP: {}", vuln_ip),
+            "No vulnerable amplification ports were found in the tested prefixes.",
+            BODY_SIZE,
+            BODY_LH,
+            false,
+        );
+    } else {
+        // ── Breakdown by Service ───────────────────────────────────
+        w.skip(10.0);
+        w.text(
+            "Distribution by Service",
             SUBHEADING_SIZE,
             SUBHEADING_LH,
             true,
         );
+        w.skip(3.0);
 
-        let ip_results: Vec<_> = report
-            .results
-            .iter()
-            .filter(|r| r.ip == *vuln_ip && r.status == PortStatus::Open)
-            .collect();
+        let by_service = report.vulnerable_by_service();
 
-        for r in &ip_results {
-            let prefix = format!(
-                "  * {}/{} ({}) - ",
-                r.port,
-                r.protocol.to_uppercase(),
-                r.service_name
-            );
-            // Wrap description dynamically to fit the page width (~115 chars max for SMALL_SIZE)
-            let desc_width = 115usize.saturating_sub(prefix.len()).max(40);
-            let desc_lines = wrap_text(&r.description, desc_width);
+        // Table header
+        w.ensure_space(BODY_LH * 2.0);
+        w.text_at("Service", BODY_SIZE, MARGIN, true);
+        w.text_at("Occurrences", BODY_SIZE, MARGIN + 60.0, true);
+        w.skip(BODY_LH);
+        w.hline();
 
-            if let Some(first) = desc_lines.first() {
-                w.text(&format!("{}{}", prefix, first), SMALL_SIZE, SMALL_LH, false);
-            }
-
-            let indent = " ".repeat(prefix.len());
-            for line in desc_lines.iter().skip(1) {
-                w.text(&format!("{}{}", indent, line), SMALL_SIZE, SMALL_LH, false);
-            }
+        for (service, count) in &by_service {
+            w.ensure_space(BODY_LH + 2.0);
+            w.text_at(service, BODY_SIZE, MARGIN, false);
+            w.text_at(&count.to_string(), BODY_SIZE, MARGIN + 60.0, false);
+            w.skip(BODY_LH);
         }
+
+        render_port_details_section(&mut w, "Vulnerable Port Details", &vuln_results);
+        render_ip_details_section(
+            &mut w,
+            "Vulnerable IP Details",
+            &vuln_ips,
+            &report.results,
+            &PortStatus::Open,
+        );
+    }
+
+    if prot_count > 0 {
+        render_port_details_section(&mut w, "Open/Protected Port Details", &prot_results);
+        render_ip_details_section(
+            &mut w,
+            "Open/Protected IP Details",
+            &prot_ips,
+            &report.results,
+            &PortStatus::OpenProtected,
+        );
     }
 
     // ── Manual Validation Procedures ───────────────────────────────
@@ -519,6 +481,102 @@ pub fn generate_pdf(
     Ok(())
 }
 
+/// Render a per-port breakdown section (used for both Vulnerable and Open/Protected findings).
+fn render_port_details_section(
+    w: &mut PdfWriter,
+    title: &str,
+    results: &[&crate::scanner::result::ProbeResult],
+) {
+    w.new_page();
+    w.text(title, HEADING_SIZE, HEADING_LH, true);
+    w.hline();
+
+    let mut by_port: std::collections::BTreeMap<
+        (u16, String, String),
+        (String, std::collections::BTreeSet<std::net::IpAddr>),
+    > = std::collections::BTreeMap::new();
+
+    for r in results {
+        let key = (r.port, r.protocol.to_uppercase(), r.service_name.clone());
+        let base_desc = r
+            .description
+            .split(" [")
+            .next()
+            .unwrap_or(&r.description)
+            .to_string();
+        let entry = by_port
+            .entry(key)
+            .or_insert_with(|| (base_desc, std::collections::BTreeSet::new()));
+        entry.1.insert(r.ip);
+    }
+
+    for ((port, protocol, service), (description, ips)) in &by_port {
+        w.ensure_space(SUBHEADING_LH * 2.0 + SMALL_LH * 2.0);
+        w.skip(4.0);
+
+        let header = format!(
+            "Port: {}/{} ({}) - {}",
+            port, protocol, service, description
+        );
+        for line in &wrap_text(&header, 75) {
+            w.text(line, SUBHEADING_SIZE, SUBHEADING_LH, true);
+        }
+
+        for ip in ips {
+            w.ensure_space(SMALL_LH + 1.0);
+            w.text(&format!("  * {}", ip), SMALL_SIZE, SMALL_LH, false);
+        }
+    }
+}
+
+/// Render a per-IP breakdown section (used for both Vulnerable and Open/Protected findings).
+fn render_ip_details_section(
+    w: &mut PdfWriter,
+    title: &str,
+    ips: &[std::net::IpAddr],
+    results: &[crate::scanner::result::ProbeResult],
+    status_filter: &PortStatus,
+) {
+    w.new_page();
+    w.text(title, HEADING_SIZE, HEADING_LH, true);
+    w.hline();
+
+    for target_ip in ips {
+        w.ensure_space(SUBHEADING_LH + BODY_LH * 3.0);
+        w.skip(4.0);
+        w.text(
+            &format!("IP: {}", target_ip),
+            SUBHEADING_SIZE,
+            SUBHEADING_LH,
+            true,
+        );
+
+        let ip_results = results
+            .iter()
+            .filter(|r| r.ip == *target_ip && r.status == *status_filter);
+
+        for r in ip_results {
+            let prefix = format!(
+                "  * {}/{} ({}) - ",
+                r.port,
+                r.protocol.to_uppercase(),
+                r.service_name
+            );
+            let desc_width = 115usize.saturating_sub(prefix.len()).max(40);
+            let desc_lines = wrap_text(&r.description, desc_width);
+
+            if let Some(first) = desc_lines.first() {
+                w.text(&format!("{}{}", prefix, first), SMALL_SIZE, SMALL_LH, false);
+            }
+
+            let indent = " ".repeat(prefix.len());
+            for line in desc_lines.iter().skip(1) {
+                w.text(&format!("{}{}", indent, line), SMALL_SIZE, SMALL_LH, false);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +720,8 @@ mod tests {
 
         assert!(report.has_vulnerable_php());
         assert_eq!(report.vulnerable_results().len(), 2);
+        assert_eq!(report.protected_results().len(), 1);
+        assert_eq!(report.protected_ips(), vec![ip_safe]);
         assert_eq!(report.detected_results().len(), 4);
 
         let config = AppConfig::default();
@@ -681,6 +741,43 @@ mod tests {
         assert!(res.is_ok(), "PDF generation failed: {:?}", res.err());
         let meta = std::fs::metadata(&tmp_pdf).unwrap();
         assert!(meta.len() > 0);
+        let _ = std::fs::remove_file(&tmp_pdf);
+    }
+
+    #[test]
+    fn test_generate_pdf_renders_open_protected_even_without_vulnerable_ports() {
+        let mut report = ScanReport::new(
+            "test_scan_protected_only".to_string(),
+            vec!["198.51.100.0/24".to_string()],
+        );
+        let ip_prot: IpAddr = "198.51.100.42".parse().unwrap();
+        report.results.push(ProbeResult {
+            ip: ip_prot,
+            port: 5060,
+            protocol: "udp".to_string(),
+            service_name: "SIP".to_string(),
+            description:
+                "Session Initiation Protocol [SIP/2.0 403 Forbidden | 199B -> 220B | BAF 1.11x]"
+                    .to_string(),
+            status: PortStatus::OpenProtected,
+            response_time_ms: Some(9),
+            timestamp: Utc::now(),
+        });
+        report.total_ips = 1;
+        report.total_probes = 1;
+        report.finalize();
+
+        let config = AppConfig::default();
+        let tmp_pdf = std::env::temp_dir().join(format!(
+            "test_ampscan_protected_only_{}.pdf",
+            uuid::Uuid::new_v4()
+        ));
+        let tmp_path = tmp_pdf.to_string_lossy().to_string();
+
+        let res = generate_pdf(&report, &tmp_path, Some("SecTest"), None, &config);
+        assert!(res.is_ok(), "PDF generation failed: {:?}", res.err());
+        let bytes = std::fs::read(&tmp_pdf).expect("PDF readable");
+        assert!(bytes.len() > 500);
         let _ = std::fs::remove_file(&tmp_pdf);
     }
 }

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-02
+
+### Added
+- **4 Additional Shadowserver-Aligned UDP Amplification Vectors (`23 → 27` default ports)**:
+  - **`STUN` (`3478/udp`)**: Sends Shadowserver's 20-byte RFC 5389 `Binding Request` (`0x0001`, Magic Cookie `0x2112A442`, zeroed TXID) and validates cookie/TXID; `Binding Success` (`0x0101`, `> 20` bytes) maps to `Open`, while `Binding Error` (`0x0111`) maps to `OpenProtected` ([Accessible STUN Service Report](https://www.shadowserver.org/what-we-do/network-reporting/accessible-stun-service-report/)).
+  - **`MSSQL` (`1434/udp`)**: Sends Shadowserver's 1-byte SSRP `CLNT_BCAST_EX` (`0x02`) probe and validates `SVR_RESP` (`0x05`) with non-zero little-endian payload length ([Open MS-SQL Server Resolution Service Report](https://www.shadowserver.org/what-we-do/network-reporting/open-ms-sql-server-resolution-service-report/)).
+  - **`XDMCP` (`177/udp`)**: Sends Shadowserver's 7-byte XDMCP v1 `Query` (`0x0001 0x0002 0x0001 0x00`) and validates both `Willing` (`0x0005`) and `Unwilling` (`0x0006`) replies (`> 7` bytes -> `Open`, [Accessible XDMCP Service Report](https://www.shadowserver.org/what-we-do/network-reporting/accessible-xdmcp-service-report/)).
+  - **`DB2` (`523/udp`)**: Sends `DB2GETADDR\x00SQL08020\x00` (`20` bytes) and validates `DB2RETADDR` replies (`> 20` bytes -> `Open`, avoiding false collision of `'D' = 0x44` with `0x4x` IP reflection checks, [Open DB2 Discovery Service Report](https://www.shadowserver.org/what-we-do/network-reporting/open-db2-discovery-service-report/)).
+  - Added POSIX manual verification commands in `src/report/procedures.rs`, SQLCipher `schema_version = 3` migration (`src/db/mod.rs`), and unit tests across `payloads.rs`, `validate.rs`, `default_ports.rs`, and `procedures.rs`.
+- **Open/Protected Breakdown Sections in PDF Report (`src/report/mod.rs`, `src/scanner/result.rs`)**:
+  - Added `ScanReport::protected_results()` and `ScanReport::protected_ips()`.
+  - Added `Open/Protected Port Details` and `Open/Protected IP Details` sections immediately after `Vulnerable IP Details` (plus Executive Summary counts), rendering cleanly even when zero vulnerable ports are found.
+
 ## [1.5.9] - 2026-12-02
 
 ### Changed

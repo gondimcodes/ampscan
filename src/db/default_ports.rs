@@ -79,11 +79,27 @@ pub const DEFAULT_PORTS: &[DefaultPortDef] = &[
         payload: &[],
     },
     DefaultPortDef {
+        port: 523,
+        protocol: "udp",
+        name: "DB2",
+        description: "IBM DB2 Discovery Service - exposed DAS responds to DB2GETADDR queries with host/instance info and UDP amplification",
+        probe_type: "db2",
+        payload: &[],
+    },
+    DefaultPortDef {
         port: 161,
         protocol: "udp",
         name: "SNMP",
         description: "Simple Network Management Protocol - 'public' community exposes data and amplifies up to 6.3x",
         probe_type: "snmp",
+        payload: &[],
+    },
+    DefaultPortDef {
+        port: 177,
+        protocol: "udp",
+        name: "XDMCP",
+        description: "X Display Manager Control Protocol - exposed XDMCP responds to Query packets, amplifying ~7x",
+        probe_type: "xdmcp",
         payload: &[],
     },
     DefaultPortDef {
@@ -109,6 +125,14 @@ pub const DEFAULT_PORTS: &[DefaultPortDef] = &[
         ],
     },
     DefaultPortDef {
+        port: 1434,
+        protocol: "udp",
+        name: "MSSQL",
+        description: "MS-SQL Server Resolution Service - exposed SQL Browser amplifies CLNT_BCAST_EX queries up to 432x",
+        probe_type: "mssql",
+        payload: &[],
+    },
+    DefaultPortDef {
         port: 1900,
         protocol: "udp",
         name: "SSDP",
@@ -130,6 +154,14 @@ pub const DEFAULT_PORTS: &[DefaultPortDef] = &[
         name: "MS-RDPEUDP",
         description: "Microsoft RDP UDP Extension - vulnerable to massive reflection/amplification DDoS up to 85.9x",
         probe_type: "rdpeudp",
+        payload: &[],
+    },
+    DefaultPortDef {
+        port: 3478,
+        protocol: "udp",
+        name: "STUN",
+        description: "Session Traversal Utilities for NAT - exposed STUN/UDP servers amplify Binding Requests ~4x-6x",
+        probe_type: "stun",
         payload: &[],
     },
     DefaultPortDef {
@@ -243,7 +275,7 @@ mod tests {
     #[test]
     fn test_get_default_ports_completeness() {
         let ports = get_default_ports();
-        assert_eq!(ports.len(), 23);
+        assert_eq!(ports.len(), 27);
         for p in &ports {
             assert!(p.enabled);
             assert!(!p.name.is_empty());

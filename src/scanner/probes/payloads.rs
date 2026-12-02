@@ -36,6 +36,10 @@ pub fn build_payload(probe_type: &str, db_payload: Option<&[u8]>) -> Vec<u8> {
         "ripv1" => build_ripv1_payload(),
         "sip" => build_sip_payload(),
         "rdpeudp" => build_rdpeudp_payload(),
+        "stun" => build_stun_payload(),
+        "mssql" => build_mssql_payload(),
+        "xdmcp" => build_xdmcp_payload(),
+        "db2" => build_db2_payload(),
         "slp" => db_payload
             .filter(|p| !p.is_empty())
             .unwrap_or(DEFAULT_SLP_PAYLOAD)
@@ -295,6 +299,44 @@ pub fn build_memcached_payload() -> Vec<u8> {
     ]
 }
 
+// ── STUN (3478/udp) ─────────────────────────────────────────────────────
+// RFC 5389 Binding Request (20 bytes, Magic Cookie 0x2112A442, zeroed TXID)
+// Matches Shadowserver Accessible STUN Service Report probe.
+pub fn build_stun_payload() -> Vec<u8> {
+    vec![
+        0x00, 0x01, // Message Type: Binding Request (0x0001)
+        0x00, 0x00, // Message Length: 0
+        0x21, 0x12, 0xA4, 0x42, // Magic Cookie: 0x2112A442
+        0x00, 0x00, 0x00, 0x00, // Transaction ID (96 bits)
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]
+}
+
+// ── MS-SQL Server Resolution Service (1434/udp) ─────────────────────────
+// SSRP CLNT_BCAST_EX (1 byte) — enumerates all active SQL Server instances.
+// Matches Shadowserver Open MS-SQL Server Resolution Service Report probe.
+pub fn build_mssql_payload() -> Vec<u8> {
+    vec![0x02]
+}
+
+// ── XDMCP (177/udp) ─────────────────────────────────────────────────────
+// XDMCP v1 Query packet with 0 authentication names (7 bytes).
+// Matches Shadowserver Accessible XDMCP Service Report probe.
+pub fn build_xdmcp_payload() -> Vec<u8> {
+    vec![
+        0x00, 0x01, // Version: 1
+        0x00, 0x02, // Opcode: Query (2)
+        0x00, 0x01, // Length: 1 byte
+        0x00, // Authentication Names: 0
+    ]
+}
+
+// ── IBM DB2 Discovery Service (523/udp) ─────────────────────────────────
+// DB2GETADDR request (20 bytes) — triggers DB2RETADDR with instance/host info.
+pub fn build_db2_payload() -> Vec<u8> {
+    b"DB2GETADDR\x00SQL08020\x00".to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +467,26 @@ mod tests {
     }
 
     #[test]
+    fn test_shadowserver_new_payloads_structure() {
+        let stun = build_stun_payload();
+        assert_eq!(stun.len(), 20);
+        assert_eq!(
+            &stun[0..8],
+            &[0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42]
+        );
+
+        let mssql = build_mssql_payload();
+        assert_eq!(mssql, vec![0x02]);
+
+        let xdmcp = build_xdmcp_payload();
+        assert_eq!(xdmcp, vec![0x00, 0x01, 0x00, 0x02, 0x00, 0x01, 0x00]);
+
+        let db2 = build_db2_payload();
+        assert_eq!(db2.len(), 20);
+        assert!(db2.starts_with(b"DB2GETADDR\x00SQL08020\x00"));
+    }
+
+    #[test]
     fn test_build_payload_dispatch() {
         // Known probe types should build non-empty payloads
         for pt in &[
@@ -441,6 +503,10 @@ mod tests {
             "ripv1",
             "sip",
             "rdpeudp",
+            "stun",
+            "mssql",
+            "xdmcp",
+            "db2",
             "slp",
             "coap",
         ] {

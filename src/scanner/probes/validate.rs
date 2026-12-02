@@ -510,6 +510,65 @@ fn assess_rpc_response(req_len: usize, resp: &[u8]) -> PortStatus {
     }
 }
 
+fn assess_stun_response(req_len: usize, resp: &[u8]) -> PortStatus {
+    // RFC 5389: header >= 20 bytes, first two bits == 0, Magic Cookie 0x2112A442,
+    // and Transaction ID matching our zeroed 12-byte request TXID.
+    if resp.len() < 20
+        || (resp[0] & 0xC0) != 0
+        || resp[4..8] != [0x21, 0x12, 0xA4, 0x42]
+        || resp[8..20] != [0u8; 12]
+    {
+        return PortStatus::Inconclusive;
+    }
+    let msg_type = u16::from_be_bytes([resp[0], resp[1]]);
+    match msg_type {
+        0x0101 if req_len == 0 || resp.len() > req_len => PortStatus::Open,
+        0x0101 | 0x0111 => PortStatus::OpenProtected,
+        _ => PortStatus::Inconclusive,
+    }
+}
+
+fn assess_mssql_response(req_len: usize, resp: &[u8]) -> PortStatus {
+    // SSRP SVR_RESP (0x05) followed by 2-byte little-endian data length
+    if resp.len() < 4 || resp[0] != 0x05 {
+        return PortStatus::Inconclusive;
+    }
+    let data_len = u16::from_le_bytes([resp[1], resp[2]]);
+    if data_len > 0 && (req_len == 0 || resp.len() > req_len) {
+        PortStatus::Open
+    } else {
+        PortStatus::OpenProtected
+    }
+}
+
+fn assess_xdmcp_response(req_len: usize, resp: &[u8]) -> PortStatus {
+    // XDMCP v1 Willing (0x0005) or Unwilling (0x0006) — both amplify ~7x per Shadowserver
+    if resp.len() < 6 || resp[0..2] != [0x00, 0x01] {
+        return PortStatus::Inconclusive;
+    }
+    let opcode = u16::from_be_bytes([resp[2], resp[3]]);
+    if !matches!(opcode, 0x0005 | 0x0006) {
+        return PortStatus::Inconclusive;
+    }
+    if req_len == 0 || resp.len() > req_len {
+        PortStatus::Open
+    } else {
+        PortStatus::OpenProtected
+    }
+}
+
+fn assess_db2_response(req_len: usize, resp: &[u8]) -> PortStatus {
+    // DB2 Discovery replies start with "DB2RETADDR" ('D'=0x44 must not trigger 0x4x IP filter)
+    if !resp.starts_with(b"DB2RETADDR") {
+        return PortStatus::Inconclusive;
+    }
+    if req_len == 0 || resp.len() > req_len {
+        PortStatus::Open
+    } else {
+        PortStatus::OpenProtected
+    }
+}
+
 /// Validate and classify protocol-specific UDP response payload structure and amplification.
 /// Passing `req_len == 0` performs structural validation without enforcing byte-ratio thresholds.
 pub fn assess_udp_response(probe_type: &str, req_len: usize, resp: &[u8]) -> PortStatus {
@@ -633,6 +692,10 @@ pub fn assess_udp_response(probe_type: &str, req_len: usize, resp: &[u8]) -> Por
         }
         "coap" => assess_coap_response(req_len, resp),
         "slp" => assess_slp_response(req_len, resp),
+        "stun" => assess_stun_response(req_len, resp),
+        "mssql" => assess_mssql_response(req_len, resp),
+        "xdmcp" => assess_xdmcp_response(req_len, resp),
+        "db2" => assess_db2_response(req_len, resp),
         "rdpeudp" => {
             if resp.len() < 16 || is_ip_reflection_header(resp) {
                 return PortStatus::Inconclusive;
@@ -917,6 +980,70 @@ mod tests {
                 b"\x00\x00\x00\x00\x00\x01\x00\x00STAT pid 123\r\nEND\r\n"
             ),
             PortStatus::Open
+        );
+    }
+
+    #[test]
+    fn test_stun_mssql_xdmcp_db2_validators() {
+        // STUN: Binding Success > 20B with cookie & matching TXID -> Open; Binding Error -> OpenProtected
+        let mut stun_ok = vec![0x01, 0x01, 0x00, 0x0C, 0x21, 0x12, 0xA4, 0x42];
+        stun_ok.extend_from_slice(&[0u8; 12]); // TXID
+        stun_ok.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(assess_udp_response("stun", 20, &stun_ok), PortStatus::Open);
+
+        let mut stun_err = vec![0x01, 0x11, 0x00, 0x08, 0x21, 0x12, 0xA4, 0x42];
+        stun_err.extend_from_slice(&[0u8; 12]);
+        stun_err.extend_from_slice(&[0u8; 8]);
+        assert_eq!(
+            assess_udp_response("stun", 20, &stun_err),
+            PortStatus::OpenProtected
+        );
+        // Wrong magic cookie -> Inconclusive
+        let mut stun_bad = stun_ok.clone();
+        stun_bad[4] = 0x00;
+        assert_eq!(
+            assess_udp_response("stun", 20, &stun_bad),
+            PortStatus::Inconclusive
+        );
+
+        // MSSQL: 0x05 SVR_RESP with non-zero length -> Open; wrong type -> Inconclusive
+        let mut mssql_ok = vec![0x05, 0x14, 0x00];
+        mssql_ok.extend_from_slice(b"ServerName;SQL;.;");
+        assert_eq!(assess_udp_response("mssql", 1, &mssql_ok), PortStatus::Open);
+        assert_eq!(
+            assess_udp_response("mssql", 1, &[0x02, 0x00, 0x00, 0x00]),
+            PortStatus::Inconclusive
+        );
+
+        // XDMCP: Willing (0x0005) and Unwilling (0x0006) > 7B -> Open; invalid opcode -> Inconclusive
+        let mut xdmcp_willing = vec![0x00, 0x01, 0x00, 0x05, 0x00, 0x04];
+        xdmcp_willing.extend_from_slice(b"host");
+        assert_eq!(
+            assess_udp_response("xdmcp", 7, &xdmcp_willing),
+            PortStatus::Open
+        );
+        let mut xdmcp_unwilling = vec![0x00, 0x01, 0x00, 0x06, 0x00, 0x04];
+        xdmcp_unwilling.extend_from_slice(b"deny");
+        assert_eq!(
+            assess_udp_response("xdmcp", 7, &xdmcp_unwilling),
+            PortStatus::Open
+        );
+        assert_eq!(
+            assess_udp_response(
+                "xdmcp",
+                7,
+                &[0x00, 0x01, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00]
+            ),
+            PortStatus::Inconclusive
+        );
+
+        // DB2: "DB2RETADDR..." > 20B -> Open (must NOT be rejected by 0x44 IP header heuristic)
+        let mut db2_ok = b"DB2RETADDR\x00SQL08020\x00".to_vec();
+        db2_ok.extend_from_slice(b"db2host\x0050000\x00");
+        assert_eq!(assess_udp_response("db2", 20, &db2_ok), PortStatus::Open);
+        assert_eq!(
+            assess_udp_response("db2", 20, b"RANDOM_GARBAGE_DATA_LONG"),
+            PortStatus::Inconclusive
         );
     }
 }

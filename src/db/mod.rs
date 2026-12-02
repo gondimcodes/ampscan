@@ -196,6 +196,13 @@ fn run_migrations(conn: &DbConn) -> Result<()> {
             .context("Failed to record migration to version 2")?;
     }
 
+    // Migration 3 (v1.6.0): Record addition of STUN (3478/udp), MSSQL (1434/udp),
+    // XDMCP (177/udp), and DB2 (523/udp) — inserted idempotently via seed_default_ports().
+    if current_version < 3 {
+        c.execute("INSERT INTO schema_version (version) VALUES (3)", [])
+            .context("Failed to record migration to version 3")?;
+    }
+
     // Step 5: Legacy data fixes (carried over from v1.2.x)
     let _ = c.execute(
         "UPDATE ports SET description = ?1 WHERE port = 161 AND protocol = 'udp'",
@@ -289,7 +296,7 @@ mod tests {
                     row.get(0)
                 })
                 .unwrap();
-            assert_eq!(schema_ver, 2);
+            assert_eq!(schema_ver, 3);
         }
 
         // Reopening with wrong key must fail SQLCipher verification

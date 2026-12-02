@@ -12,11 +12,15 @@ pub fn get_manual_command(service: &str, port: u16, protocol: &str) -> String {
         "NETBIOS" => "printf '\\x00\\x01\\x00\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x20CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\x00\\x00\\x21\\x00\\x01' | nc -u -w 3 <IP> 137 | xxd".to_string(),
         "RIPV1" | "RIP" => "printf '\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x10' | nc -u -w 3 <IP> 520 | xxd".to_string(),
         "SNMP" => "snmpget -v 2c -c public <IP> iso.3.6.1.2.1.1.1.0".to_string(),
+        "XDMCP" => "printf '\\x00\\x01\\x00\\x02\\x00\\x01\\x00' | nc -u -w 3 <IP> 177 | xxd".to_string(),
         "LDAP" | "CLDAP" => "printf '\\x30\\x25\\x02\\x01\\x01\\x63\\x20\\x04\\x00\\x0a\\x01\\x00\\x0a\\x01\\x00\\x02\\x01\\x00\\x02\\x01\\x00\\x01\\x01\\x00\\x87\\x0bobjectClass\\x30\\x00' | nc -u -w 3 <IP> 389 | xxd".to_string(),
         "SLP" => "printf '\\x02\\x01\\x00\\x00\\x36\\x20\\x00\\x00\\x00\\x00\\x00\\x01\\x00\\x02\\x65\\x6e\\x00\\x00\\x00\\x15\\x73\\x65\\x72\\x76\\x69\\x63\\x65\\x3a\\x73\\x65\\x72\\x76\\x69\\x63\\x65\\x2d\\x61\\x67\\x65\\x6e\\x74\\x00\\x07\\x64\\x65\\x66\\x61\\x75\\x6c\\x74\\x00\\x00\\x00\\x00' | nc -u -w 3 <IP> 427".to_string(),
+        "DB2" => "printf 'DB2GETADDR\\x00SQL08020\\x00' | nc -u -w 3 <IP> 523 | xxd".to_string(),
+        "MSSQL" | "MS-SQL" => "printf '\\x02' | nc -u -w 3 <IP> 1434 | xxd".to_string(),
         "SSDP" => "printf 'M-SEARCH * HTTP/1.1\\r\\nHost:239.255.255.250:1900\\r\\nST:upnp:rootdevice\\r\\nMan:\"ssdp:discover\"\\r\\nMX:3\\r\\n\\r\\n' | nc -u -w 3 <IP> 1900".to_string(),
         "ARMS" => "printf '\\x00\\x14\\x00\\x01\\x03' | nc -u -w 3 <IP> 3283 | xxd".to_string(),
         "MS-RDPEUDP" | "RDPEUDP" | "RDP-UDP" => "printf '\\x00\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x12\\x34\\x56\\x78\\xb0\\x04\\xb0\\x04' | nc -u -w 3 <IP> 3389 | xxd".to_string(),
+        "STUN" => "printf '\\x00\\x01\\x00\\x00\\x21\\x12\\xa4\\x42\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00' | nc -u -w 3 <IP> 3478 | xxd".to_string(),
         "WS-DISCOVERY" | "WSDISCOVERY" | "WS-DISCOVER" => "printf '<:/>\\n' | nc -u -w 3 <IP> 3702 | xxd".to_string(),
         "SIP" | "VOIP" => "printf 'OPTIONS sip:ping@target SIP/2.0\\r\\nv: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-1\\r\\nf: <sip:a@a>;tag=1\\r\\nt: <sip:ping@target>\\r\\ni: 1@a\\r\\nCSeq: 1 OPTIONS\\r\\nMax-Forwards: 70\\r\\nAccept: application/sdp\\r\\nl: 0\\r\\n\\r\\n' | nc -u -w 3 <IP> 5060".to_string(),
         "MDNS" => {
@@ -50,7 +54,7 @@ mod tests {
     #[test]
     fn test_all_default_ports_and_web_have_posix_manual_procedures() {
         let ports = crate::db::default_ports::get_default_ports();
-        assert_eq!(ports.len(), 23);
+        assert_eq!(ports.len(), 27);
 
         for p in &ports {
             let cmd = get_manual_command(&p.name, p.port, &p.protocol);

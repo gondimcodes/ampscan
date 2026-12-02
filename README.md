@@ -69,7 +69,7 @@ The compiled binary will be located at `target/release/ampscan`.
 ## 🧭 Quick Start Workflow
 
 ### 1. Initialize the Database
-On the first run, initialize the database to create the encrypted schema, register the 23 default ports, and configure the initial administrator user password:
+On the first run, initialize the database to create the encrypted schema, register the 27 default ports, and configure the initial administrator user password:
 
 ```bash
 ampscan init
@@ -153,7 +153,7 @@ Allows instant scanning of a single IP address (e.g., `192.168.1.1`) or specific
 *   **Key Controls:** Type the IP/CIDR target and press `[Enter]` or `[S]` to start an immediate diagnostic scan.
 
 ### 5. Port Database (`[Tab]` View 5)
-Lists all 23 DDoS amplification signatures (DNS, NTP, SNMP, Memcached, SSDP, CLDAP, etc.) and optional HTTP/HTTPS PHP RCE audit ports (`80/tcp`, `443/tcp`) dynamically synchronized with Settings.
+Lists all 27 DDoS amplification & botnet signatures (DNS, NTP, SNMP, Memcached, SSDP, CLDAP, STUN, MSSQL, XDMCP, DB2, etc.) and optional HTTP/HTTPS PHP RCE audit ports (`80/tcp`, `443/tcp`) dynamically synchronized with Settings.
 
 ![Port Database Screen](tui_port_database.png)
 
@@ -169,7 +169,7 @@ Allows real-time tweaking of scanner runtime parameters: **Max Concurrency** (up
 ## 📖 CLI Command Reference
 
 ### `ampscan init`
-Initializes the encrypted database structure, populates it with the 23 default amplification ports, and creates the system's master user.
+Initializes the encrypted database structure, populates it with the 27 default amplification & botnet ports, and creates the system's master user.
 
 ### Port Management (`port`)
 Allows you to manage which ports and payloads will be tested during the scan:
@@ -225,7 +225,7 @@ Tests all prefixes and ports configured in the database, or scans a manually spe
 *   `--timeout <S>`: Timeout for each probe's response in seconds (`1..=60`, default: `3`).
 *   `--retries <N>`: Number of retries for UDP probes (`0..=10`, default: `2`).
 *   `--output <PATH>`: Name of the PDF file to be generated (default: `ampscan_report.pdf`).
-*   `--prefix <CIDR>`: Manual network prefix to scan (e.g.: `192.168.1.0/24`). **Runs in Zero-DB mode if `--db-path` is omitted** (uses the built-in 23 amplification ports directly).
+*   `--prefix <CIDR>`: Manual network prefix to scan (e.g.: `192.168.1.0/24`). **Runs in Zero-DB mode if `--db-path` is omitted** (uses the built-in 27 default ports directly).
 *   `--check-php`: Injects passive auditing for `80/tcp` (HTTP) and `443/tcp` (HTTPS) to detect critical PHP RCE vulnerabilities (PHP2Shell CVE-2026-109618/19 & phpAfterShell CVE-2026-126714).
 *   `--http-host <HOST>`: Specifies a custom HTTP `Host` header and TLS Server Name Indication (SNI) for `--check-php` probes, bypassing CDN/WAF default vhosts.
 *   `--pdf`: Enable automatic PDF report generation.
@@ -247,10 +247,10 @@ ampscan scan run --prefix "10.0.0.0/29" --check-php
 Tests all amplification ports against a single target IP with live terminal feedback. **Runs in Zero-DB mode by default** — no database file, master key, or credentials needed:
 
 ```bash
-# 1. Standard single IP scan across all 23 DDoS amplification ports:
+# 1. Standard single IP scan across all 27 default DDoS/botnet ports:
 ampscan scan single 1.1.1.1 --timeout 2
 
-# 2. Single IP scan with PHP RCE audit (23 DDoS ports + 80/tcp + 443/tcp):
+# 2. Single IP scan with PHP RCE audit (27 default ports + 80/tcp + 443/tcp):
 ampscan scan single 198.51.100.10 --check-php
 
 # 3. Single IP scan behind CDN/WAF with custom Host header and TLS SNI:
@@ -273,42 +273,46 @@ ampscan --db-path ampscan.db scan single 1.1.1.1
 During each port scan, the status can be classified as:
 
 1.  🔴 **Open (Vulnerable):** The target responded with a valid amplification payload or an affected PHP version header.
-2.  🟡 **Open/Protected:** The port is open and active, but explicitly protected (e.g., DNS with recursion disabled, NTP `Mode 6` refusal `E=1`, or patched PHP $\ge 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13$).
+2.  🟡 **Open/Protected:** The port is open and active, but explicitly protected or non-amplifying (e.g., DNS with recursion disabled, NTP `Mode 6` refusal `E=1`, low-BAF SIP/UDP/CoAP/SLP/CLDAP/RPC/RIPv1/Memcached responses, STUN Binding Error, non-SOCKS or auth-protected `MT4145`, or patched PHP $\ge 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13$). Detailed in dedicated **Open/Protected Port Details** and **Open/Protected IP Details** sections in the PDF report.
 3.  🔵 **Open (No PHP detected):** Web port (`80/tcp` or `443/tcp`) is open, but no PHP version banner was exposed in HTTP headers. Excluded from `Vuln`/`Prot` counters and PDF PHP advisories.
 4.  🟢 **Closed:** The host responded on at least one other port (host is alive), while this specific port yielded no response or refused connection.
 5.  ⚪ **Inconclusive:** The tested host did not respond to any of the sent probes, suggesting the host might be offline or entirely blocking diagnostic traffic.
 
 ---
 
-## 🧪 Manual Verification Commands (All 23 Amplification Ports)
+## 🧪 Manual Verification Commands (All 27 Default Ports)
 
-Below is the complete list of standard command-line instructions to manually and independently verify any finding identified by AmpScan. Replace `<IP>` with the target host address:
+Below is the complete list of standard POSIX command-line instructions to manually and independently verify any finding identified by AmpScan. Replace `<IP>` with the target host address:
 
 | Service | Port/Proto | Amplification Factor | Manual Verification Command |
 |---|---|---|---|
-| **QOTD** | 17/udp | ~140x | `echo 'test' \| nc -u -w 3 <IP> 17 \| xxd` |
-| **CHARGEN** | 19/udp | ~358x | `echo 'test' \| nc -u -w 3 <IP> 19 \| xxd` |
-| **DNS** | 53/udp | ~54x | `dig +short -t ANY google.com @<IP>` |
+| **QOTD** | 17/udp | ~140x | `printf '\r' \| nc -u -w 3 <IP> 17 \| xxd` |
+| **CHARGEN** | 19/udp | ~358x | `printf '\r' \| nc -u -w 3 <IP> 19 \| xxd` |
+| **DNS** | 53/udp | ~54x | `dig +short -t A google.com @<IP>` |
 | **TFTP** | 69/udp | ~60x | `tftp <IP> -c get a.pdf` |
 | **RPC (Portmapper)** | 111/udp | ~28x | `rpcinfo -T udp -p <IP>` |
 | **NTP** | 123/udp | ~556x | `printf '\x16\x02\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00' \| nc -u -w 3 <IP> 123 \| xxd` |
 | **NetBIOS** | 137/udp | ~4x | `printf '\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x20CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\x00\x00\x21\x00\x01' \| nc -u -w 3 <IP> 137 \| xxd` |
+| **SNMP** | 161/udp | ~6.3x | `snmpget -v 2c -c public <IP> iso.3.6.1.2.1.1.1.0` |
+| **XDMCP** | 177/udp | ~7x | `printf '\x00\x01\x00\x02\x00\x01\x00' \| nc -u -w 3 <IP> 177 \| xxd` |
 | **CLDAP** | 389/udp | ~70x | `printf '\x30\x25\x02\x01\x01\x63\x20\x04\x00\x0a\x01\x00\x0a\x01\x00\x02\x01\x00\x02\x01\x00\x01\x01\x00\x87\x0bobjectClass\x30\x00' \| nc -u -w 3 <IP> 389 \| xxd` |
 | **SLP** | 427/udp | ~2200x | `printf '\x02\x01\x00\x00\x36\x20\x00\x00\x00\x00\x00\x01\x00\x02\x65\x6e\x00\x00\x00\x15\x73\x65\x72\x76\x69\x63\x65\x3a\x73\x65\x72\x76\x69\x63\x65\x2d\x61\x67\x65\x6e\x74\x00\x07\x64\x65\x66\x61\x75\x6c\x74\x00\x00\x00\x00' \| nc -u -w 3 <IP> 427` |
 | **RIPv1** | 520/udp | ~30x | `printf '\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x10' \| nc -u -w 3 <IP> 520 \| xxd` |
-| **SNMP** | 161/udp | ~6.3x | `snmpget -v 2c -c public <IP> iso.3.6.1.2.1.1.1.0` |
+| **DB2** | 523/udp | Info / UDP Amp | `printf 'DB2GETADDR\x00SQL08020\x00' \| nc -u -w 3 <IP> 523 \| xxd` |
+| **MSSQL** | 1434/udp | ~432x | `printf '\x02' \| nc -u -w 3 <IP> 1434 \| xxd` |
 | **SSDP** | 1900/udp | ~30x | `printf 'M-SEARCH * HTTP/1.1\r\nHost:239.255.255.250:1900\r\nST:upnp:rootdevice\r\nMan:"ssdp:discover"\r\nMX:3\r\n\r\n' \| nc -u -w 3 <IP> 1900` |
 | **ARMS** | 3283/udp | ~35.5x | `printf '\x00\x14\x00\x01\x03' \| nc -u -w 3 <IP> 3283 \| xxd` |
 | **MS-RDPEUDP** | 3389/udp | ~85.9x | `printf '\x00\x00\x00\x00\x01\x00\x01\x00\x12\x34\x56\x78\xb0\x04\xb0\x04' \| nc -u -w 3 <IP> 3389 \| xxd` |
-| **WS-DISCOVERY** | 3702/udp | ~153x | `printf '\x3c\xaa\x3e\x0a' \| nc -u -w 3 <IP> 3702 \| xxd` |
-| **SIP** | 5060/udp | ~15x - 30x | `printf 'OPTIONS sip:ping@<IP> SIP/2.0\r\nVia: SIP/2.0/UDP <IP>:5060;branch=z9hG4bK-1\r\nMax-Forwards: 70\r\nFrom: <sip:ping@<IP>>;tag=1\r\nTo: <sip:ping@<IP>>\r\nCall-ID: 1@<IP>\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n' \| nc -u -w 3 <IP> 5060` |
-| **mDNS** | 5353/udp | ~4.7x | `dig +short -p 5353 @<IP> -t PTR _services._dns-sd._udp.local` |
+| **STUN** | 3478/udp | ~4x - 6x | `printf '\x00\x01\x00\x00\x21\x12\xa4\x42\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00' \| nc -u -w 3 <IP> 3478 \| xxd` |
+| **WS-DISCOVERY** | 3702/udp | ~153x | `printf '<:/>\n' \| nc -u -w 3 <IP> 3702 \| xxd` |
+| **SIP** | 5060/udp | ~2x - 4x (OPTIONS) / up to ~30x (INVITE) | `printf 'OPTIONS sip:ping@target SIP/2.0\r\nv: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-1\r\nf: <sip:a@a>;tag=1\r\nt: <sip:ping@target>\r\ni: 1@a\r\nCSeq: 1 OPTIONS\r\nMax-Forwards: 70\r\nAccept: application/sdp\r\nl: 0\r\n\r\n' \| nc -u -w 3 <IP> 5060` |
+| **mDNS** | 5353/udp | ~4.7x | `dig +short +norecurse +noedns -p 5353 @<IP> -t PTR _services._dns-sd._udp.local` |
 | **CoAP** | 5683/udp | ~34x | `printf '\x40\x01\x7d\x70\xbb\x2e\x77\x65\x6c\x6c\x2d\x6b\x6e\x6f\x77\x6e\x04\x63\x6f\x72\x65' \| nc -u -w 3 <IP> 5683 \| xxd` |
 | **UBNT** | 10001/udp | ~30x | `printf '\x01\x00\x00\x00' \| nc -u -w 3 <IP> 10001 \| xxd` |
 | **Memcached** | 11211/udp | ~51000x | `printf '\x00\x00\x00\x00\x00\x01\x00\x00stats\n' \| nc -u -w 3 <IP> 11211` |
-| **DVR-DHCPDiscover** | 37810/udp | ~25x | `echo -ne '\xff' \| nc -u -w 2 <IP> 37810 \| xxd` |
-| **MT4145** | 4145/tcp | Proxy / Compromised | `nc -z -v -w 3 <IP> 4145` |
-| **MT5678** | 5678/tcp | Meris Botnet | `nc -z -v -w 3 <IP> 5678` |
+| **DVR-DHCPDiscover** | 37810/udp | ~25x | `printf '\xff' \| nc -u -w 3 <IP> 37810 \| xxd` |
+| **MT4145** | 4145/tcp | SOCKS4/5 Proxy | `nc -z -v -w 3 <IP> 4145` |
+| **MT5678** | 5678/tcp | Meris Botnet (SOCKS) | `nc -z -v -w 3 <IP> 5678` |
 
 ---
 
@@ -341,7 +345,7 @@ ampscan/
 │   ├── db/                     # Encrypted database layer (SQLCipher AES-256)
 │   │   ├── mod.rs              # Connection management, WAL mode, migrations, and lock helpers
 │   │   ├── models.rs           # Relational structs (Port, Prefix, User)
-│   │   ├── default_ports.rs    # Static definitions of 23 amplification ports and payloads
+│   │   ├── default_ports.rs    # Static definitions of 27 default amplification & botnet ports
 │   │   ├── port_repo.rs        # SQL CRUD transactions for ports
 │   │   ├── prefix_repo.rs      # SQL CRUD transactions for CIDR prefixes
 │   │   └── user_repo.rs        # User creation, authentication, and password updates
@@ -351,17 +355,17 @@ ampscan/
 │   │   ├── result.rs           # ScanReport, PortStatus, and ProbeResult models
 │   │   └── probes/             # Low-level network probing
 │   │       ├── http.rs         # Passive HTTP/HTTPS PHP RCE probe (--check-php & --http-host)
-│   │       ├── transport.rs    # Connected UDP/TCP sockets, timeouts, and FD exhaustion detection
-│   │       ├── validate.rs     # Protocol inspection (DNS/NTP/SNMP/LDAP/RPC/NetBIOS/RDPEUDP)
-│   │       ├── payloads.rs     # Protocol binary payload generators and 13 unit tests
+│   │       ├── transport.rs    # UDP/TCP sockets, TFTP ephemeral-port probe & SOCKS4/5 handshake
+│   │       ├── validate.rs     # Protocol & BAF validation (SIP/STUN/MSSQL/XDMCP/DB2/CoAP/SLP/...)
+│   │       ├── payloads.rs     # Protocol binary payload generators and unit tests
 │   │       └── mod.rs          # Probe dispatcher (execute_probe)
 │   │
 │   ├── report/                 # Executive PDF report generator (printpdf)
 │   │   ├── config.rs           # AppConfig, CompanyConfig, and config.toml resolution
 │   │   ├── writer.rs           # A4 document writer, font metrics, and coordinate management
 │   │   ├── text.rs             # WinAnsi character sanitization and text/command wrapping
-│   │   ├── procedures.rs       # Manual verification commands dictionary for 23 ports
-│   │   └── mod.rs              # High-level PDF section orchestrator (generate_pdf)
+│   │   ├── procedures.rs       # Manual verification commands dictionary for 27 ports + HTTP/HTTPS
+│   │   └── mod.rs              # High-level PDF section orchestrator (Vulnerable + Open/Protected)
 │   │
 │   └── tui/                    # Interactive Terminal User Interface (Ratatui & Crossterm)
 │       ├── mod.rs              # Alternate screen lifecycle and 60 FPS event loop
@@ -384,5 +388,5 @@ ampscan/
 This repository supports build and test automation via **Woodpecker CI** hosted on Codeberg:
 
 * **Continuous Integration (CI):** On every `push` or `pull_request` sent to the `main` branch, the complete unit and integration test suite is executed automatically (with parallelism limited to `-j 1` to respect Codeberg's shared resource guidelines).
-* **Continuous Delivery (CD):** When creating and pushing a version tag (e.g., `v1.4.8`), the pipeline compiles the binary (`ampscan`) in production mode (Release) for Linux x86_64, compresses it into a `.tar.gz` file, and attaches the final file directly to the Releases page on Codeberg.
+* **Continuous Delivery (CD):** When creating and pushing a version tag (e.g., `v1.6.0`), the pipeline compiles the binary (`ampscan`) in production mode (Release) for Linux x86_64, compresses it into a `.tar.gz` file, and attaches the final file directly to the Releases page on Codeberg.
 

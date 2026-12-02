@@ -87,6 +87,14 @@ impl ScanReport {
             .collect()
     }
 
+    /// Get only the results where the port is open but protected (e.g., DNS RA=0, NTP error, low-BAF SIP/UDP).
+    pub fn protected_results(&self) -> Vec<&ProbeResult> {
+        self.results
+            .iter()
+            .filter(|r| r.status == PortStatus::OpenProtected)
+            .collect()
+    }
+
     /// Get only the results that are open (vulnerable, protected, or open without PHP).
     pub fn detected_results(&self) -> Vec<&ProbeResult> {
         self.results
@@ -99,12 +107,14 @@ impl ScanReport {
             .collect()
     }
 
-    /// Get unique IPs that have at least one vulnerable port.
-    pub fn vulnerable_ips(&self) -> Vec<IpAddr> {
+    fn unique_sorted_ips_for<F>(&self, predicate: F) -> Vec<IpAddr>
+    where
+        F: Fn(&PortStatus) -> bool,
+    {
         let mut ips: Vec<IpAddr> = self
             .results
             .iter()
-            .filter(|r| r.status == PortStatus::Open)
+            .filter(|r| predicate(&r.status))
             .map(|r| r.ip)
             .collect();
         ips.sort();
@@ -112,21 +122,21 @@ impl ScanReport {
         ips
     }
 
+    /// Get unique IPs that have at least one vulnerable port.
+    pub fn vulnerable_ips(&self) -> Vec<IpAddr> {
+        self.unique_sorted_ips_for(|s| *s == PortStatus::Open)
+    }
+
+    /// Get unique IPs that have at least one open/protected port.
+    pub fn protected_ips(&self) -> Vec<IpAddr> {
+        self.unique_sorted_ips_for(|s| *s == PortStatus::OpenProtected)
+    }
+
     /// Get unique IPs that have at least one detected (vulnerable, protected, or open without PHP) port.
     pub fn detected_ips(&self) -> Vec<IpAddr> {
-        let mut ips: Vec<IpAddr> = self
-            .results
-            .iter()
-            .filter(|r| {
-                r.status == PortStatus::Open
-                    || r.status == PortStatus::OpenProtected
-                    || r.status == PortStatus::OpenNoPhp
-            })
-            .map(|r| r.ip)
-            .collect();
-        ips.sort();
-        ips.dedup();
-        ips
+        self.unique_sorted_ips_for(|s| {
+            *s == PortStatus::Open || *s == PortStatus::OpenProtected || *s == PortStatus::OpenNoPhp
+        })
     }
 
     /// Count of vulnerable results grouped by service name.
