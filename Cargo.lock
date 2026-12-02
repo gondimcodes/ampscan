@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "ampscan"
-version = "1.5.8"
+version = "1.5.9"
 dependencies = [
  "anyhow",
  "argon2",

@@ -4,6 +4,20 @@
 
 use rand::Rng;
 
+/// Fallback SLPv2 SrvRqst payload matching `DEFAULT_PORTS` when no DB payload is provided.
+const DEFAULT_SLP_PAYLOAD: &[u8] = &[
+    0x02, 0x01, 0x00, 0x00, 0x36, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x65, 0x6e,
+    0x00, 0x00, 0x00, 0x15, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x3a, 0x73, 0x65, 0x72, 0x76,
+    0x69, 0x63, 0x65, 0x2d, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x00, 0x07, 0x64, 0x65, 0x66, 0x61, 0x75,
+    0x6c, 0x74, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// Fallback CoAP GET `/.well-known/core` payload matching `DEFAULT_PORTS`.
+const DEFAULT_COAP_PAYLOAD: &[u8] = &[
+    0x40, 0x01, 0x7d, 0x70, 0xbb, 0x2e, 0x77, 0x65, 0x6c, 0x6c, 0x2d, 0x6b, 0x6e, 0x6f, 0x77, 0x6e,
+    0x04, 0x63, 0x6f, 0x72, 0x65,
+];
+
 /// Build the probe payload for a given probe_type.
 /// For "udp_payload" type, returns the raw bytes from the database.
 /// For specific types (dns, snmp, etc.), constructs the protocol packet in code.
@@ -22,24 +36,31 @@ pub fn build_payload(probe_type: &str, db_payload: Option<&[u8]>) -> Vec<u8> {
         "ripv1" => build_ripv1_payload(),
         "sip" => build_sip_payload(),
         "rdpeudp" => build_rdpeudp_payload(),
+        "slp" => db_payload
+            .filter(|p| !p.is_empty())
+            .unwrap_or(DEFAULT_SLP_PAYLOAD)
+            .to_vec(),
+        "coap" => db_payload
+            .filter(|p| !p.is_empty())
+            .unwrap_or(DEFAULT_COAP_PAYLOAD)
+            .to_vec(),
         "udp_payload" => db_payload.unwrap_or(&[]).to_vec(),
         _ => db_payload.unwrap_or(&[]).to_vec(),
     }
 }
 
 // ── SIP (5060/udp) ──────────────────────────────────────────────────────
-// SIP OPTIONS ping probe
-// Replicates: sipsak -s sip:ping@$IP or OPTIONS probe
+// Compact RFC 3261 §7.3.3 SIP OPTIONS ping probe (199 bytes)
 pub fn build_sip_payload() -> Vec<u8> {
     b"OPTIONS sip:ping@target SIP/2.0\r\n\
-      Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-ampscan-1\r\n\
-      Max-Forwards: 70\r\n\
-      From: <sip:scanner@ampscan>;tag=ampscan1\r\n\
-      To: <sip:ping@target>\r\n\
-      Call-ID: 1-ampscan@127.0.0.1\r\n\
+      v: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-1\r\n\
+      f: <sip:a@a>;tag=1\r\n\
+      t: <sip:ping@target>\r\n\
+      i: 1@a\r\n\
       CSeq: 1 OPTIONS\r\n\
+      Max-Forwards: 70\r\n\
       Accept: application/sdp\r\n\
-      Content-Length: 0\r\n\
+      l: 0\r\n\
       \r\n"
         .to_vec()
 }
@@ -384,10 +405,12 @@ mod tests {
     #[test]
     fn test_sip_payload_structure() {
         let pkt = build_sip_payload();
+        assert_eq!(pkt.len(), 199);
         let text = String::from_utf8_lossy(&pkt);
-        assert!(text.contains("OPTIONS"));
-        assert!(text.contains("SIP/2.0"));
+        assert!(text.contains("OPTIONS sip:ping@target SIP/2.0"));
+        assert!(text.contains("v: SIP/2.0/UDP 127.0.0.1:5060"));
         assert!(text.contains("CSeq: 1 OPTIONS"));
+        assert!(text.contains("Accept: application/sdp"));
     }
 
     #[test]
@@ -418,6 +441,8 @@ mod tests {
             "ripv1",
             "sip",
             "rdpeudp",
+            "slp",
+            "coap",
         ] {
             let payload = build_payload(pt, None);
             assert!(

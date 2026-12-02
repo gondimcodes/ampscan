@@ -35,6 +35,17 @@ pub async fn execute_probe(
                 let (st, lat, desc) =
                     http::execute_php_probe(ip, port_config.port, true, timeout, http_host).await;
                 (st, lat, Some(desc))
+            } else if port_config.probe_type == "socks" || port_config.probe_type == "socks_meris" {
+                let treat_auth_as_open = port_config.probe_type == "socks_meris";
+                let (st, lat, detail) = transport::execute_socks_probe(
+                    ip,
+                    port_config.port,
+                    timeout,
+                    treat_auth_as_open,
+                )
+                .await;
+                let desc = detail.map(|d| format!("{} [{}]", port_config.description, d));
+                (st, lat, desc)
             } else {
                 let start = Instant::now();
                 let st = transport::execute_tcp_probe(ip, port_config.port, timeout).await;
@@ -47,18 +58,34 @@ pub async fn execute_probe(
             }
         }
         "udp" => {
-            let (st, lat) = if port_config.probe_type == "dns" {
-                validate::execute_dns_probe(ip, port_config.port, timeout, retries).await
+            if port_config.probe_type == "dns" {
+                let (st, lat) =
+                    validate::execute_dns_probe(ip, port_config.port, timeout, retries).await;
+                (st, lat, None)
             } else if port_config.probe_type == "snmp" {
-                validate::execute_snmp_probe(ip, port_config.port, timeout, retries).await
+                let (st, lat) =
+                    validate::execute_snmp_probe(ip, port_config.port, timeout, retries).await;
+                (st, lat, None)
             } else if port_config.probe_type == "ntp" {
-                validate::execute_ntp_probe(ip, port_config.port, timeout, retries).await
+                let (st, lat) =
+                    validate::execute_ntp_probe(ip, port_config.port, timeout, retries).await;
+                (st, lat, None)
+            } else if port_config.probe_type == "sip" {
+                let (st, lat, detail) =
+                    validate::execute_sip_probe(ip, port_config.port, timeout, retries).await;
+                let desc = detail.map(|d| format!("{} [{}]", port_config.description, d));
+                (st, lat, desc)
+            } else if port_config.probe_type == "tftp" {
+                let (st, lat, detail) =
+                    validate::execute_tftp_probe(ip, port_config.port, timeout, retries).await;
+                let desc = detail.map(|d| format!("{} [{}]", port_config.description, d));
+                (st, lat, desc)
             } else {
                 let payload = payloads::build_payload(
                     &port_config.probe_type,
                     port_config.probe_payload.as_deref(),
                 );
-                validate::execute_udp_probe(
+                let (st, lat) = validate::execute_udp_probe(
                     ip,
                     port_config.port,
                     &port_config.probe_type,
@@ -66,9 +93,9 @@ pub async fn execute_probe(
                     timeout,
                     retries,
                 )
-                .await
-            };
-            (st, lat, None)
+                .await;
+                (st, lat, None)
+            }
         }
         other => (
             PortStatus::Error(format!("Unknown protocol: {}", other)),

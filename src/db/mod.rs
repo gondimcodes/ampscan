@@ -160,11 +160,41 @@ fn run_migrations(conn: &DbConn) -> Result<()> {
             .context("Failed to record migration to version 1")?;
     }
 
-    // Future migrations go here:
-    // if current_version < 2 {
-    //     c.execute_batch("ALTER TABLE ports ADD COLUMN amplification_factor REAL;")?;
-    //     c.execute("INSERT INTO schema_version (version) VALUES (2)", [])?;
-    // }
+    // Migration 2 (v1.5.9): Align default payloads/probe types with Shadowserver methodology
+    // (QOTD/CHARGEN 1-byte \r, WS-Discovery <:/>\n, SLP/CoAP typed validators, SOCKS4/5 TCP probes,
+    // and updated SIP/MikroTik descriptions).
+    if current_version < 2 {
+        c.execute(
+            "UPDATE ports SET probe_payload = ?1 WHERE port IN (17, 19) AND protocol = 'udp' AND (probe_payload IS NULL OR length(probe_payload) = 0)",
+            rusqlite::params![&[0x0Du8][..]],
+        )?;
+        c.execute(
+            "UPDATE ports SET probe_payload = ?1 WHERE port = 3702 AND protocol = 'udp' AND probe_payload = ?2",
+            rusqlite::params![&b"<:/>\n"[..], &[0x3Cu8, 0xAA, 0x3E, 0x0A][..]],
+        )?;
+        c.execute(
+            "UPDATE ports SET probe_type = 'slp' WHERE port = 427 AND protocol = 'udp' AND probe_type = 'udp_payload'",
+            [],
+        )?;
+        c.execute(
+            "UPDATE ports SET probe_type = 'coap' WHERE port = 5683 AND protocol = 'udp' AND probe_type = 'udp_payload'",
+            [],
+        )?;
+        c.execute(
+            "UPDATE ports SET description = ?1 WHERE port = 5060 AND protocol = 'udp'",
+            rusqlite::params!["Session Initiation Protocol - exposed SIP/UDP amplifies OPTIONS (~2x-4x) and enables INVITE retransmission amplification (up to ~30x)"],
+        )?;
+        c.execute(
+            "UPDATE ports SET probe_type = 'socks', description = ?1 WHERE port = 4145 AND protocol = 'tcp' AND probe_type = 'tcp_connect'",
+            rusqlite::params!["MikroTik open SOCKS proxy - SOCKS4/5 daemon confirmed on non-standard port"],
+        )?;
+        c.execute(
+            "UPDATE ports SET probe_type = 'socks_meris', description = ?1 WHERE port = 5678 AND protocol = 'tcp' AND probe_type = 'tcp_connect'",
+            rusqlite::params!["MikroTik Meris botnet - active SOCKS4/5 proxy on TCP/5678 indicates likely Meris infection (DDoS)"],
+        )?;
+        c.execute("INSERT INTO schema_version (version) VALUES (2)", [])
+            .context("Failed to record migration to version 2")?;
+    }
 
     // Step 5: Legacy data fixes (carried over from v1.2.x)
     let _ = c.execute(
@@ -259,7 +289,7 @@ mod tests {
                     row.get(0)
                 })
                 .unwrap();
-            assert_eq!(schema_ver, 1);
+            assert_eq!(schema_ver, 2);
         }
 
         // Reopening with wrong key must fail SQLCipher verification

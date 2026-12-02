@@ -297,9 +297,15 @@ pub fn generate_pdf(
 
     for r in report.vulnerable_results() {
         let key = (r.port, r.protocol.to_uppercase(), r.service_name.clone());
+        let base_desc = r
+            .description
+            .split(" [")
+            .next()
+            .unwrap_or(&r.description)
+            .to_string();
         let entry = by_port
             .entry(key)
-            .or_insert_with(|| (r.description.clone(), std::collections::BTreeSet::new()));
+            .or_insert_with(|| (base_desc, std::collections::BTreeSet::new()));
         entry.1.insert(r.ip);
     }
 

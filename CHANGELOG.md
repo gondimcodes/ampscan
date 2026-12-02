@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.9] - 2026-12-02
+
+### Changed
+- **SIP Amplification Validator & Compact RFC 3261 Probe (`5060/udp`)**:
+  - Updated `build_sip_payload()` (`src/scanner/probes/payloads.rs`) to send a compact RFC 3261 §7.3.3 `OPTIONS` datagram (`199` bytes using compact headers `v:`, `f:`, `t:`, `i:`, `l:`), aligned with non-intrusive Shadowserver SIP scanning methodology (`OPTIONS` only, no `INVITE`).
+  - Replaced generic SIP acceptance with `execute_sip_probe()` / `assess_sip_response()` (`src/scanner/probes/validate.rs`), measuring the Bandwidth Amplification Factor (BAF = `resp_bytes / req_bytes`) against `SIP_AMP_BAF_THRESHOLD = 1.5` to distinguish actively amplifying services (`Open`) from low-amplification responses (`OpenProtected`), while preserving `SIP/2.0` & `SIP/1.0` status-line validation (`100..=699`) and echo/ICMP reflection filtering.
+  - Added per-IP SIP telemetry (`[SIP/2.0 <code> <reason> | <req>B -> <resp>B | BAF <x>x]`) in CLI and PDF IP details (`src/scanner/probes/mod.rs`), while normalizing port-level headers in `src/report/mod.rs`.
+  - Simplified the manual `SIP` verification command in `src/report/procedures.rs` to match the `199`-byte compact payload with a single `<IP>` placeholder.
+- **Shadowserver Probe & Methodology Alignment**:
+  - Aligned `QOTD` (`17/udp`) and `CHARGEN` (`19/udp`) probes and PDF manual commands with Shadowserver's 1-byte `\r` (`0x0D`) payload instead of 0-byte datagrams.
+  - Aligned `WS-DISCOVERY` (`3702/udp`) probe and PDF manual command with Shadowserver/Phenomite's 5-byte `<:/>\n` payload.
+  - Added SQLCipher schema migration `v2` (`src/db/mod.rs`) to automatically upgrade existing databases (`probe_type`, `probe_payload`, and descriptions).
+  - Reference documentation:
+    - [Shadowserver Network Reporting Index](https://www.shadowserver.org/what-we-do/network-reporting/)
+    - [Accessible SIP Report](https://www.shadowserver.org/what-we-do/network-reporting/accessible-sip-report/)
+    - [Accessible WS-Discovery Service Report](https://www.shadowserver.org/what-we-do/network-reporting/accessible-ws-discovery-service-report/)
+    - [Open QOTD Report](https://www.shadowserver.org/what-we-do/network-reporting/open-qotd-report/) & [Open CharGen Report](https://www.shadowserver.org/what-we-do/network-reporting/open-chargen-report/)
+    - [Accessible CoAP](https://www.shadowserver.org/what-we-do/network-reporting/accessible-coap-report/), [Accessible SLP](https://www.shadowserver.org/what-we-do/network-reporting/accessible-slp-service-report/), [Open LDAP](https://www.shadowserver.org/what-we-do/network-reporting/open-ldap-report/), [Open Portmapper](https://www.shadowserver.org/what-we-do/network-reporting/open-portmapper-report/), [Open TFTP](https://www.shadowserver.org/what-we-do/network-reporting/open-accessible-tftp-report/), [Open SNMP](https://www.shadowserver.org/what-we-do/network-reporting/open-snmp-report/), and [Open Memcached](https://www.shadowserver.org/what-we-do/network-reporting/open-memcached-report/)
+    - [Accessible SOCKS 4/5 Proxy Report](https://www.shadowserver.org/what-we-do/network-reporting/accessible-socks4-5-proxy-report/) & [Accessible MikroTik Service Report](https://www.shadowserver.org/what-we-do/network-reporting/accessible-mikrotik-service-report/)
+
+### Fixed
+- **Amplification & Shadowserver-Aligned Classification Across UDP Protocols (`src/scanner/probes/validate.rs`)**:
+  - Added `assess_udp_response()` to prevent empty/denied responses (`BAF <= 1.0x`) from being misreported as `OPEN (VULNERABLE)`:
+    - `CLDAP` (`389/udp`): requires `SearchResultEntry` (`0x64`) with `resp.len() > 39` for `Open`; standalone/empty `SearchResultDone` (`0x65`) maps to `OpenProtected`.
+    - `CoAP` (`5683/udp`): dedicated `assess_coap_response()` fixes the `0x4x`/`0x6x` IP-reflection collision that previously dropped legitimate CoAP `CON`/`ACK` packets, validates RFC 7252 `Ver=1` + `TKL=0`, and requires `2.xx` + `BAF >= 1.5x` for `Open` (errors/`4.xx` map to `OpenProtected`).
+    - `SLP` (`427/udp`): dedicated `assess_slp_response()` validates SLPv2 `SrvRply`/`SAAdvert` (`XID=0x0001`), `error_code == 0`, and `BAF >= 1.5x` (`Open` vs `OpenProtected`).
+    - `RPC` (`111/udp`): requires `MSG_ACCEPTED (0)` + `SUCCESS (0)` and `resp.len() > 40` for `Open`; denied/empty replies map to `OpenProtected`.
+    - `RIPv1` (`520/udp`): requires `BAF >= 1.5x` (at least one route entry beyond empty 24-byte header) for `Open`.
+    - `TFTP` (`69/udp`): added `execute_tftp_probe()` / `send_udp_probe_any_src_port()` (`src/scanner/probes/transport.rs`) so RFC 1350 responses returning from ephemeral UDP ports (`>1024`) are accepted, classifying both `DATA` (`opcode 3`) and `ERROR` (`opcode 5`) as `Open` with telemetry per Shadowserver's Open TFTP Report.
+    - `SNMP` (`161/udp`): aligns with Shadowserver's Open SNMP Report — any `GetResponse` (`0xA2`, proving `"public"` community acceptance even on `noSuchName`) maps to `Open`, while `Report-PDU` (`0xA8`) maps to `OpenProtected`.
+    - `Memcached` (`11211/udp`): requires `"STAT "` or binary reply `> 14` bytes for `Open`; bare `"END"` maps to `OpenProtected`.
+- **Application-Layer SOCKS4/5 Probing for MikroTik Ports (`4145/tcp` & `5678/tcp`)**:
+  - Replaced bare TCP `connect` on `MT4145` (`socks`) and `MT5678` (`socks_meris`) with `execute_socks_probe()` (`src/scanner/probes/transport.rs`), performing a non-intrusive SOCKS5 greeting (`[0x05, 0x01, 0x00]`) and SOCKS4 fallback (`CONNECT 0.0.0.0:0`). Non-SOCKS TCP services/tarpits are classified as `OpenProtected`; confirmed SOCKS4/5 on `5678/tcp` maps to `Open` (Meris botnet IoC), while authenticated SOCKS5 on `4145/tcp` maps to `OpenProtected`.
+
+### Tests
+- Expanded unit test suite from `55` to `59` passing tests (`validate.rs` SIP BAF/`1.0`/`1.5x` & 8 UDP protocol assessments, `transport.rs` SOCKS5/SOCKS4 classification, `payloads.rs` `199`-byte SIP & `slp`/`coap` dispatch, and `procedures.rs` compact commands).
+
 ## [1.5.8] - 2026-11-30
 
 ### Security

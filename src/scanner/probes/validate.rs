@@ -4,11 +4,36 @@
 //! SNMP SEQUENCE & GetResponse tags, NTP control modes, SSDP headers,
 //! and IP reflection filters (0x4x/0x6x) against ICMP packet pollution).
 
-use super::payloads::{build_dns_payload_with_txid, build_snmp_payload};
-use super::transport::send_udp_probe;
+use super::payloads::{
+    build_dns_payload_with_txid, build_sip_payload, build_snmp_payload, build_tftp_payload,
+};
+use super::transport::{send_udp_probe, send_udp_probe_any_src_port};
 use crate::scanner::result::PortStatus;
 use std::net::IpAddr;
 use std::time::Duration;
+
+/// Minimum Bandwidth Amplification Factor (resp_bytes / req_bytes) required to classify
+/// a SIP UDP response as actively amplifying (`PortStatus::Open`) rather than `OpenProtected`.
+pub const SIP_AMP_BAF_THRESHOLD: f64 = 1.5;
+
+/// Parsed SIP response status-line (`SIP/2.0 200 OK`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SipStatusLine<'a> {
+    pub version: &'a str,
+    pub code: u16,
+    pub reason: &'a str,
+}
+
+/// Assessment result for a SIP UDP probe, including measured BAF telemetry.
+#[derive(Debug, PartialEq)]
+pub struct SipAssessment {
+    pub status: PortStatus,
+    pub status_code: Option<u16>,
+    pub status_summary: Option<String>,
+    pub req_bytes: usize,
+    pub resp_bytes: usize,
+    pub baf: f64,
+}
 
 fn is_ip_reflection_header(resp: &[u8]) -> bool {
     !resp.is_empty() && matches!(resp[0] & 0xF0, 0x40 | 0x60)
@@ -154,6 +179,35 @@ pub async fn execute_dns_probe(
     }
 }
 
+pub fn assess_snmp_response(_req_len: usize, resp: &[u8]) -> PortStatus {
+    // Valid SNMPv2c response: SEQUENCE { version INTEGER, community OCTET STRING, PDU }
+    // Per Shadowserver Open SNMP Report methodology, any GetResponse-PDU (0xA2) proves
+    // the "public" community is accepted over 161/UDP (even when sysDescr returns noSuchName).
+    // Report-PDU (0xA8) without community acceptance maps to OpenProtected.
+    let pdu_tag = (|| -> Option<u8> {
+        let (seq_tag, seq_val, _) = parse_ber_tlv(resp)?;
+        if seq_tag != 0x30 {
+            return None;
+        }
+        let (ver_tag, _, rest) = parse_ber_tlv(seq_val)?;
+        if ver_tag != 0x02 {
+            return None;
+        }
+        let (comm_tag, _, rest) = parse_ber_tlv(rest)?;
+        if comm_tag != 0x04 {
+            return None;
+        }
+        let (tag, _, _) = parse_ber_tlv(rest)?;
+        (tag == 0xA2 || tag == 0xA8).then_some(tag)
+    })();
+
+    match pdu_tag {
+        Some(0xA2) if resp.len() >= 15 => PortStatus::Open,
+        Some(0xA8) if resp.len() >= 15 => PortStatus::OpenProtected,
+        _ => PortStatus::Inconclusive,
+    }
+}
+
 pub async fn execute_snmp_probe(
     ip: IpAddr,
     port: u16,
@@ -164,35 +218,172 @@ pub async fn execute_snmp_probe(
     match send_udp_probe(ip, port, &payload, timeout, retries).await {
         Ok(Some((response, elapsed))) => {
             let lat_ms = elapsed.as_millis() as u64;
-
-            // Valid SNMPv2c response: SEQUENCE { version INTEGER, community OCTET STRING, PDU }
-            // PDU tag must be 0xA2 (GetResponse-PDU) or 0xA8 (Report-PDU).
-            let is_valid_snmp = (|| -> Option<bool> {
-                let (seq_tag, seq_val, _) = parse_ber_tlv(&response)?;
-                if seq_tag != 0x30 {
-                    return Some(false);
-                }
-                let (ver_tag, _, rest) = parse_ber_tlv(seq_val)?;
-                if ver_tag != 0x02 {
-                    return Some(false);
-                }
-                let (comm_tag, _, rest) = parse_ber_tlv(rest)?;
-                if comm_tag != 0x04 {
-                    return Some(false);
-                }
-                let (pdu_tag, _, _) = parse_ber_tlv(rest)?;
-                Some(pdu_tag == 0xA2 || pdu_tag == 0xA8)
-            })()
-            .unwrap_or(false);
-
-            if response.len() >= 15 && is_valid_snmp {
-                (PortStatus::Open, Some(lat_ms))
+            let status = assess_snmp_response(payload.len(), &response);
+            if matches!(status, PortStatus::Open | PortStatus::OpenProtected) {
+                (status, Some(lat_ms))
             } else {
                 (PortStatus::Inconclusive, None)
             }
         }
         Ok(None) => (PortStatus::Inconclusive, None),
         Err(e) => map_udp_error(e),
+    }
+}
+
+/// Parse a SIP status-line (`SIP/2.0 <code 100..=699> [reason]`).
+/// Rejects echoed `OPTIONS ...` requests and ICMP/IP reflection headers.
+pub fn parse_sip_status_line(resp: &[u8]) -> Option<SipStatusLine<'_>> {
+    if resp.is_empty() || is_ip_reflection_header(resp) {
+        return None;
+    }
+    let line_end = resp
+        .iter()
+        .take(256)
+        .position(|&b| b == b'\r' || b == b'\n')
+        .unwrap_or_else(|| resp.len().min(256));
+    let line = std::str::from_utf8(&resp[..line_end]).ok()?.trim_end();
+    let prefix = line.get(..8)?;
+    if !prefix.eq_ignore_ascii_case("SIP/2.0 ") && !prefix.eq_ignore_ascii_case("SIP/1.0 ") {
+        return None;
+    }
+    let code_str = line.get(8..11)?;
+    let code: u16 = code_str.parse().ok()?;
+    if !(100..=699).contains(&code) {
+        return None;
+    }
+    let rest = line.get(11..).unwrap_or("");
+    if !rest.is_empty() && !rest.starts_with(' ') {
+        return None;
+    }
+    Some(SipStatusLine {
+        version: &line[..7],
+        code,
+        reason: rest.trim_start(),
+    })
+}
+
+/// Assess a SIP UDP response against the sent request size using `SIP_AMP_BAF_THRESHOLD`.
+pub fn assess_sip_response(req_len: usize, resp: &[u8]) -> SipAssessment {
+    let Some(parsed) = (req_len > 0).then(|| parse_sip_status_line(resp)).flatten() else {
+        return SipAssessment {
+            status: PortStatus::Inconclusive,
+            status_code: None,
+            status_summary: None,
+            req_bytes: req_len,
+            resp_bytes: resp.len(),
+            baf: 0.0,
+        };
+    };
+
+    let baf = resp.len() as f64 / req_len as f64;
+    let status = if baf >= SIP_AMP_BAF_THRESHOLD {
+        PortStatus::Open
+    } else {
+        PortStatus::OpenProtected
+    };
+    let summary = if parsed.reason.is_empty() {
+        format!(
+            "{} {} | {}B -> {}B | BAF {:.2}x",
+            parsed.version,
+            parsed.code,
+            req_len,
+            resp.len(),
+            baf
+        )
+    } else {
+        format!(
+            "{} {} {} | {}B -> {}B | BAF {:.2}x",
+            parsed.version,
+            parsed.code,
+            parsed.reason,
+            req_len,
+            resp.len(),
+            baf
+        )
+    };
+
+    SipAssessment {
+        status,
+        status_code: Some(parsed.code),
+        status_summary: Some(summary),
+        req_bytes: req_len,
+        resp_bytes: resp.len(),
+        baf,
+    }
+}
+
+pub async fn execute_sip_probe(
+    ip: IpAddr,
+    port: u16,
+    timeout: Duration,
+    retries: usize,
+) -> (PortStatus, Option<u64>, Option<String>) {
+    let payload = build_sip_payload();
+    match send_udp_probe(ip, port, &payload, timeout, retries).await {
+        Ok(Some((response, elapsed))) => {
+            let lat_ms = elapsed.as_millis() as u64;
+            let assessment = assess_sip_response(payload.len(), &response);
+            if matches!(
+                assessment.status,
+                PortStatus::Open | PortStatus::OpenProtected
+            ) {
+                (assessment.status, Some(lat_ms), assessment.status_summary)
+            } else {
+                (PortStatus::Inconclusive, None, None)
+            }
+        }
+        Ok(None) => (PortStatus::Inconclusive, None, None),
+        Err(e) => {
+            let (st, lat) = map_udp_error(e);
+            (st, lat, None)
+        }
+    }
+}
+
+pub async fn execute_tftp_probe(
+    ip: IpAddr,
+    port: u16,
+    timeout: Duration,
+    retries: usize,
+) -> (PortStatus, Option<u64>, Option<String>) {
+    let payload = build_tftp_payload();
+    // Per RFC 1350 and Shadowserver Open TFTP Report, TFTP servers often reply
+    // from an ephemeral UDP source port (>1024) rather than port 69.
+    match send_udp_probe_any_src_port(ip, port, &payload, timeout, retries).await {
+        Ok(Some((response, elapsed))) => {
+            let lat_ms = elapsed.as_millis() as u64;
+            if response.len() >= 4 {
+                let opcode = u16::from_be_bytes([response[0], response[1]]);
+                match opcode {
+                    3 => (
+                        PortStatus::Open,
+                        Some(lat_ms),
+                        Some(format!(
+                            "TFTP DATA opcode 3 | {}B -> {}B",
+                            payload.len(),
+                            response.len()
+                        )),
+                    ),
+                    5 => (
+                        PortStatus::Open,
+                        Some(lat_ms),
+                        Some(format!(
+                            "TFTP ERROR opcode 5 (exposed daemon) | {}B -> {}B",
+                            payload.len(),
+                            response.len()
+                        )),
+                    ),
+                    _ => (PortStatus::Inconclusive, None, None),
+                }
+            } else {
+                (PortStatus::Inconclusive, None, None)
+            }
+        }
+        Ok(None) => (PortStatus::Inconclusive, None, None),
+        Err(e) => {
+            let (st, lat) = map_udp_error(e);
+            (st, lat, None)
+        }
     }
 }
 
@@ -207,99 +398,196 @@ pub async fn execute_udp_probe(
     match send_udp_probe(ip, port, payload, timeout, retries).await {
         Ok(Some((response, elapsed))) => {
             let lat_ms = elapsed.as_millis() as u64;
-
-            let is_valid = validate_udp_response(probe_type, &response);
-            if is_valid {
-                (PortStatus::Open, Some(lat_ms))
+            let status = assess_udp_response(probe_type, payload.len(), &response);
+            if matches!(status, PortStatus::Open | PortStatus::OpenProtected) {
+                (status, Some(lat_ms))
             } else {
                 (PortStatus::Inconclusive, None)
             }
         }
         Ok(None) => (PortStatus::Inconclusive, None),
-        Err(e) => {
-            let is_fd_exhaustion = e
-                .raw_os_error()
-                .map(|code| code == 23 || code == 24)
-                .unwrap_or(false);
-            if is_fd_exhaustion {
-                (
-                    PortStatus::Error(format!("CRITICAL_FD_EXHAUSTION: {}", e)),
-                    None,
-                )
-            } else {
-                (PortStatus::Error(e.to_string()), None)
-            }
-        }
+        Err(e) => map_udp_error(e),
     }
 }
 
-/// Validate protocol-specific response payload structure
-pub fn validate_udp_response(probe_type: &str, resp: &[u8]) -> bool {
+fn has_baf_at_least(req_len: usize, resp_len: usize, num: usize, den: usize) -> bool {
+    req_len == 0 || resp_len.saturating_mul(den) >= req_len.saturating_mul(num)
+}
+
+fn assess_coap_response(req_len: usize, resp: &[u8]) -> PortStatus {
+    // CoAP responses from our TKL=0 probe MUST echo TKL=0 (RFC 7252 §5.3.1),
+    // which naturally separates them from 0x45 IPv4 headers (nibble 5 != 0).
+    // Still guard explicitly against wrapped IPv4/IPv6 ICMP reflections.
+    const COAP_REQ_HDR: [u8; 4] = [0x40, 0x01, 0x7D, 0x70];
+    if resp.len() < 4 {
+        return PortStatus::Inconclusive;
+    }
+    if (resp.len() >= 28
+        && (resp[0] & 0xF0) == 0x40
+        && resp[9] == 17
+        && resp[28..].starts_with(&COAP_REQ_HDR))
+        || (resp.len() >= 48
+            && (resp[0] & 0xF0) == 0x60
+            && resp[6] == 17
+            && resp[48..].starts_with(&COAP_REQ_HDR))
+    {
+        return PortStatus::Inconclusive;
+    }
+    let ver = (resp[0] >> 6) & 0x03;
+    let msg_type = (resp[0] >> 4) & 0x03;
+    let tkl = resp[0] & 0x0F;
+    if ver != 1 || tkl != 0 {
+        return PortStatus::Inconclusive;
+    }
+    let code = resp[1];
+    let code_class = (code >> 5) & 0x07;
+    let code_detail = code & 0x1F;
+    let valid_code = (code_class == 2 && (1..=5).contains(&code_detail))
+        || code_class == 4
+        || code_class == 5
+        || (code == 0 && (msg_type == 2 || msg_type == 3) && resp[2..4] == [0x7D, 0x70]);
+    if !valid_code {
+        return PortStatus::Inconclusive;
+    }
+
+    if code_class == 2 && has_baf_at_least(req_len, resp.len(), 3, 2) {
+        PortStatus::Open
+    } else {
+        PortStatus::OpenProtected
+    }
+}
+
+fn assess_slp_response(req_len: usize, resp: &[u8]) -> PortStatus {
+    // SLPv2 header >= 14 bytes: ver=2, func=2 (SrvRply) or 11 (SAAdvert), XID=0x0001
+    if resp.len() < 14 || is_ip_reflection_header(resp) {
+        return PortStatus::Inconclusive;
+    }
+    if resp[0] != 2 || !matches!(resp[1], 2 | 11) || resp[10..12] != [0x00, 0x01] {
+        return PortStatus::Inconclusive;
+    }
+    let err_ok = resp[1] != 2 || resp[12..14] == [0x00, 0x00];
+    if err_ok && has_baf_at_least(req_len, resp.len(), 3, 2) {
+        PortStatus::Open
+    } else {
+        PortStatus::OpenProtected
+    }
+}
+
+fn assess_rpc_response(req_len: usize, resp: &[u8]) -> PortStatus {
+    // RPC reply MUST be >= 16 bytes, match XID (0x00000001) and MsgType = 1 (Reply).
+    if resp.len() < 16
+        || resp[0..4] != [0x00, 0x00, 0x00, 0x01]
+        || u32::from_be_bytes([resp[4], resp[5], resp[6], resp[7]]) != 1
+    {
+        return PortStatus::Inconclusive;
+    }
+    if resp.len() < 24 {
+        return if req_len == 0 {
+            PortStatus::Open
+        } else {
+            PortStatus::OpenProtected
+        };
+    }
+    let reply_stat = u32::from_be_bytes([resp[8], resp[9], resp[10], resp[11]]);
+    if reply_stat != 0 {
+        // MSG_DENIED
+        return PortStatus::OpenProtected;
+    }
+    let verf_len = u32::from_be_bytes([resp[16], resp[17], resp[18], resp[19]]) as usize;
+    let padded_verf = verf_len.checked_add(3).map(|v| v & !3);
+    let accept_stat = padded_verf
+        .and_then(|pv| 20usize.checked_add(pv))
+        .and_then(|off| off.checked_add(4).map(|end| (off, end)))
+        .filter(|&(_, end)| end <= resp.len())
+        .map(|(off, _)| {
+            u32::from_be_bytes([resp[off], resp[off + 1], resp[off + 2], resp[off + 3]])
+        });
+
+    if accept_stat == Some(0) && (req_len == 0 || resp.len() > req_len) {
+        PortStatus::Open
+    } else {
+        PortStatus::OpenProtected
+    }
+}
+
+/// Validate and classify protocol-specific UDP response payload structure and amplification.
+/// Passing `req_len == 0` performs structural validation without enforcing byte-ratio thresholds.
+pub fn assess_udp_response(probe_type: &str, req_len: usize, resp: &[u8]) -> PortStatus {
     if resp.is_empty() {
-        return false;
+        return PortStatus::Inconclusive;
     }
 
     match probe_type {
-        "ntp" => matches!(
-            assess_ntp_response(resp),
-            PortStatus::Open | PortStatus::OpenProtected
-        ),
+        "ntp" => assess_ntp_response(resp),
+        "snmp" => assess_snmp_response(req_len, resp),
+        "sip" => {
+            if req_len > 0 {
+                assess_sip_response(req_len, resp).status
+            } else if parse_sip_status_line(resp).is_some() {
+                PortStatus::Open
+            } else {
+                PortStatus::Inconclusive
+            }
+        }
         "ssdp" => {
-            // SSDP Response MUST contain HTTP header indicator "HTTP/1.1" or "ST:" or "LOCATION:"
             let resp_str = String::from_utf8_lossy(resp);
-            resp_str.contains("HTTP/1.1")
+            if resp_str.contains("HTTP/1.1")
                 || resp_str.contains("ST:")
                 || resp_str.contains("LOCATION:")
+            {
+                PortStatus::Open
+            } else {
+                PortStatus::Inconclusive
+            }
         }
         "memcached" => {
-            // Memcached stats response contains "STAT " or "END" or binary protocol magic 0x81
             let resp_str = String::from_utf8_lossy(resp);
-            resp_str.contains("STAT ")
-                || resp_str.contains("END")
-                || (resp.len() >= 4 && resp[0] == 0x81)
-        }
-        "rpc" => {
-            // RPC reply message MUST be at least 16 bytes, match XID (0x00000001) and MsgType = 1 (Reply)
-            if resp.len() >= 16 {
-                let xid_ok = resp[0..4] == [0x00, 0x00, 0x00, 0x01];
-                let msg_type = u32::from_be_bytes([resp[4], resp[5], resp[6], resp[7]]);
-                xid_ok && msg_type == 1
+            let has_stats = resp_str.contains("STAT ");
+            let is_bin = resp.len() >= 4 && resp[0] == 0x81;
+            if (has_stats || is_bin) && (req_len == 0 || resp.len() > req_len) {
+                PortStatus::Open
+            } else if has_stats || resp_str.contains("END") || is_bin {
+                PortStatus::OpenProtected
             } else {
-                false
+                PortStatus::Inconclusive
             }
         }
+        "rpc" => assess_rpc_response(req_len, resp),
         "ldap" => {
-            // CLDAP response: SEQUENCE { messageID INTEGER, protocolOp (0x64 SearchResultEntry | 0x65 SearchResultDone) }
             if resp.len() < 10 {
-                return false;
+                return PortStatus::Inconclusive;
             }
-            (|| -> Option<bool> {
+            let op_tag = (|| -> Option<u8> {
                 let (seq_tag, seq_val, _) = parse_ber_tlv(resp)?;
                 if seq_tag != 0x30 {
-                    return Some(false);
+                    return None;
                 }
                 let (msg_id_tag, _, rest) = parse_ber_tlv(seq_val)?;
                 if msg_id_tag != 0x02 {
-                    return Some(false);
+                    return None;
                 }
-                let (op_tag, _, _) = parse_ber_tlv(rest)?;
-                Some(op_tag == 0x64 || op_tag == 0x65)
-            })()
-            .unwrap_or(false)
+                let (tag, _, _) = parse_ber_tlv(rest)?;
+                (tag == 0x64 || tag == 0x65).then_some(tag)
+            })();
+            match op_tag {
+                Some(0x64) if req_len == 0 || resp.len() > req_len => PortStatus::Open,
+                Some(0x64 | 0x65) => PortStatus::OpenProtected,
+                _ => PortStatus::Inconclusive,
+            }
         }
         "netbios" => {
-            // NetBIOS NBSTAT response: length >= 50, TXID match (0x0001), flags bit 15 = 1 (Response)
             if resp.len() >= 50 && resp[0..2] == [0x00, 0x01] {
                 let flags = u16::from_be_bytes([resp[2], resp[3]]);
-                (flags & 0x8000) != 0 // QR bit: 1 = Response
+                if (flags & 0x8000) != 0 {
+                    PortStatus::Open
+                } else {
+                    PortStatus::Inconclusive
+                }
             } else {
-                false
+                PortStatus::Inconclusive
             }
         }
         "mdns" => {
-            // mDNS response: length >= 12, not ICMP reflection, QR = 1 (Response),
-            // Opcode = 0 (Standard Query), RCODE = 0 (NoError), and at least 1 RR (AN/NS/AR).
-            // Note: TXID is not locked per RFC 6762 §18.1.
             if resp.len() >= 12 && !is_ip_reflection_header(resp) {
                 let flags = u16::from_be_bytes([resp[2], resp[3]]);
                 let is_qr = (flags & 0x8000) != 0;
@@ -308,62 +596,79 @@ pub fn validate_udp_response(probe_type: &str, resp: &[u8]) -> bool {
                 let an_count = u16::from_be_bytes([resp[6], resp[7]]);
                 let ns_count = u16::from_be_bytes([resp[8], resp[9]]);
                 let ar_count = u16::from_be_bytes([resp[10], resp[11]]);
-                is_qr
+                if is_qr
                     && is_std_query
                     && is_noerror
                     && (an_count > 0 || ns_count > 0 || ar_count > 0)
+                {
+                    PortStatus::Open
+                } else {
+                    PortStatus::Inconclusive
+                }
             } else {
-                false
+                PortStatus::Inconclusive
             }
         }
         "tftp" => {
-            // TFTP response opcode: 0x0003 (DATA) or 0x0005 (ERROR)
             if resp.len() >= 4 {
                 let opcode = u16::from_be_bytes([resp[0], resp[1]]);
-                opcode == 3 || opcode == 5
+                match opcode {
+                    3 | 5 => PortStatus::Open,
+                    _ => PortStatus::Inconclusive,
+                }
             } else {
-                false
+                PortStatus::Inconclusive
             }
         }
         "ripv1" => {
-            // RIP response: length >= 24, Command == 2 (Response), Version == 1 or 2
-            resp.len() >= 24 && resp[0] == 0x02 && (resp[1] == 0x01 || resp[1] == 0x02)
-        }
-        "sip" => {
-            // SIP status-line response (e.g. "SIP/2.0 200 OK", "SIP/2.0 476 ...")
-            // Reject echoed OPTIONS requests and ICMP/IP reflection headers.
-            if is_ip_reflection_header(resp) {
-                return false;
+            if resp.len() >= 24 && resp[0] == 0x02 && (resp[1] == 0x01 || resp[1] == 0x02) {
+                if has_baf_at_least(req_len, resp.len(), 3, 2) {
+                    PortStatus::Open
+                } else {
+                    PortStatus::OpenProtected
+                }
+            } else {
+                PortStatus::Inconclusive
             }
-            let resp_str = String::from_utf8_lossy(resp);
-            resp_str.starts_with("SIP/2.0 ")
         }
+        "coap" => assess_coap_response(req_len, resp),
+        "slp" => assess_slp_response(req_len, resp),
         "rdpeudp" => {
-            // MS-RDPEUDP SYN+ACK response:
-            // Must be at least 16 bytes (8B FEC_HEADER + 8B SYNDATA_PAYLOAD), not ICMP reflection (0x4x/0x6x),
-            // and uFlags at bytes 6..8 (little-endian) must carry RDPUDP_FLAG_SYN (0x0001) or RDPUDP_FLAG_ACK (0x0004).
             if resp.len() < 16 || is_ip_reflection_header(resp) {
-                return false;
+                return PortStatus::Inconclusive;
             }
             let flags = u16::from_le_bytes([resp[6], resp[7]]);
             const RDPUDP_FLAG_SYN: u16 = 0x0001;
             const RDPUDP_FLAG_ACK: u16 = 0x0004;
-            (flags & (RDPUDP_FLAG_SYN | RDPUDP_FLAG_ACK)) != 0
+            if (flags & (RDPUDP_FLAG_SYN | RDPUDP_FLAG_ACK)) != 0 {
+                PortStatus::Open
+            } else {
+                PortStatus::Inconclusive
+            }
         }
         "udp_payload" => {
-            // Generic UDP payload response must be at least 12 bytes, contain non-zero data,
-            // and MUST NOT start with IPv4 (0x4x) or IPv6 (0x6x) headers from ICMP reflection
-            if resp.len() >= 12 && !is_ip_reflection_header(resp) {
-                resp.iter().any(|&b| b != 0)
+            if resp.len() >= 12 && !is_ip_reflection_header(resp) && resp.iter().any(|&b| b != 0) {
+                PortStatus::Open
             } else {
-                false
+                PortStatus::Inconclusive
             }
         }
         _ => {
-            // Fallback for custom probes: require at least 8 non-zero bytes and not IP error header
-            resp.len() >= 8 && !is_ip_reflection_header(resp) && resp.iter().any(|&b| b != 0)
+            if resp.len() >= 8 && !is_ip_reflection_header(resp) && resp.iter().any(|&b| b != 0) {
+                PortStatus::Open
+            } else {
+                PortStatus::Inconclusive
+            }
         }
     }
+}
+
+/// Validate protocol-specific response payload structure (returns true for `Open` or `OpenProtected`).
+pub fn validate_udp_response(probe_type: &str, resp: &[u8]) -> bool {
+    matches!(
+        assess_udp_response(probe_type, 0, resp),
+        PortStatus::Open | PortStatus::OpenProtected
+    )
 }
 
 #[cfg(test)]
@@ -465,5 +770,153 @@ mod tests {
             "sip",
             b"SIP/2.0 200 OK\r\nCSeq: 1 OPTIONS\r\n\r\n"
         ));
+    }
+
+    #[test]
+    fn test_sip_assessment_distinguishes_baf_and_versions() {
+        let req_len = build_sip_payload().len();
+        assert_eq!(req_len, 199);
+
+        // Real 401 Unauthorized of 390 bytes (~1.96x) >= 1.5x -> Open
+        let auth_resp = vec![b'A'; 390 - 28];
+        let mut resp_401 = b"SIP/2.0 401 Unauthorized\r\n\r\n".to_vec();
+        resp_401.extend_from_slice(&auth_resp);
+        let a_401 = assess_sip_response(req_len, &resp_401);
+        assert_eq!(a_401.status, PortStatus::Open);
+        assert_eq!(a_401.status_code, Some(401));
+        assert!(a_401.baf >= SIP_AMP_BAF_THRESHOLD);
+        assert!(a_401
+            .status_summary
+            .as_deref()
+            .unwrap()
+            .contains("SIP/2.0 401 Unauthorized"));
+
+        // Short error response < 1.5x (e.g. 220 bytes = 1.11x) -> OpenProtected
+        let mut resp_short = b"SIP/2.0 403 Forbidden\r\n".to_vec();
+        resp_short.resize(220, b' ');
+        let a_short = assess_sip_response(req_len, &resp_short);
+        assert_eq!(a_short.status, PortStatus::OpenProtected);
+
+        // Legacy SIP/1.0 status line must also parse cleanly
+        assert!(parse_sip_status_line(b"SIP/1.0 200 OK\r\n").is_some());
+        // Malformed status code must be rejected
+        assert!(parse_sip_status_line(b"SIP/2.0 2000 Weird\r\n").is_none());
+    }
+
+    #[test]
+    fn test_hardened_udp_validators_distinguish_open_vs_protected() {
+        // CLDAP: SearchResultDone (0x65) empty -> OpenProtected; SearchResultEntry (0x64) > 39B -> Open
+        let cldap_done = [
+            0x30, 0x0C, 0x02, 0x01, 0x01, 0x65, 0x07, 0x0A, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00,
+        ];
+        assert_eq!(
+            assess_udp_response("ldap", 39, &cldap_done),
+            PortStatus::OpenProtected
+        );
+        let mut cldap_entry = vec![0x30, 0x30, 0x02, 0x01, 0x01, 0x64, 0x2B];
+        cldap_entry.resize(50, 0x04);
+        assert_eq!(
+            assess_udp_response("ldap", 39, &cldap_entry),
+            PortStatus::Open
+        );
+
+        // CoAP: 0x45 IPv4 ICMP reflection of our CoAP header must be Inconclusive
+        let mut coap_icmp = vec![0x45u8; 28];
+        coap_icmp[9] = 17; // UDP
+        coap_icmp.extend_from_slice(&[0x40, 0x01, 0x7D, 0x70]);
+        assert_eq!(
+            assess_udp_response("coap", 21, &coap_icmp),
+            PortStatus::Inconclusive
+        );
+        // CoAP ACK 2.05 Content (0x60, 0x45) with >= 32 bytes -> Open; 4.04 (0x60, 0x84) -> OpenProtected
+        let mut coap_ok = vec![0x60, 0x45, 0x7D, 0x70, 0xFF];
+        coap_ok.resize(40, b'a');
+        assert_eq!(assess_udp_response("coap", 21, &coap_ok), PortStatus::Open);
+        let coap_404 = [0x60, 0x84, 0x7D, 0x70];
+        assert_eq!(
+            assess_udp_response("coap", 21, &coap_404),
+            PortStatus::OpenProtected
+        );
+
+        // SLP: SrvRply (ver=2, func=2, XID=0x0001, err=0) >= 81B -> Open; error/short -> OpenProtected
+        let mut slp_ok = vec![2, 2, 0, 0, 90, 0, 0, 0, 0, 0, 0x00, 0x01, 0x00, 0x00];
+        slp_ok.resize(90, b'x');
+        assert_eq!(assess_udp_response("slp", 54, &slp_ok), PortStatus::Open);
+        let slp_err = [2, 2, 0, 0, 16, 0, 0, 0, 0, 0, 0x00, 0x01, 0x00, 0x03, 0, 0];
+        assert_eq!(
+            assess_udp_response("slp", 54, &slp_err),
+            PortStatus::OpenProtected
+        );
+
+        // RPC: MSG_DENIED -> OpenProtected; MSG_ACCEPTED + SUCCESS > 40B -> Open
+        let rpc_denied = [
+            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            assess_udp_response("rpc", 40, &rpc_denied),
+            PortStatus::OpenProtected
+        );
+        let mut rpc_ok = vec![
+            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        rpc_ok.resize(64, 0);
+        assert_eq!(assess_udp_response("rpc", 40, &rpc_ok), PortStatus::Open);
+
+        // RIPv1: 24B empty header -> OpenProtected; 44B (2 RTEs) -> Open
+        let mut rip_empty = vec![0x02, 0x01, 0x00, 0x00];
+        rip_empty.resize(24, 0);
+        assert_eq!(
+            assess_udp_response("ripv1", 24, &rip_empty),
+            PortStatus::OpenProtected
+        );
+        let mut rip_routes = vec![0x02, 0x01, 0x00, 0x00];
+        rip_routes.resize(44, 1);
+        assert_eq!(
+            assess_udp_response("ripv1", 24, &rip_routes),
+            PortStatus::Open
+        );
+
+        // TFTP: both DATA (3) and ERROR (5) indicate an exposed TFTP service per Shadowserver
+        assert_eq!(
+            assess_udp_response("tftp", 13, &[0x00, 0x03, 0x00, 0x01, b'x']),
+            PortStatus::Open
+        );
+        assert_eq!(
+            assess_udp_response("tftp", 13, &[0x00, 0x05, 0x00, 0x01, b'n', b'o', 0]),
+            PortStatus::Open
+        );
+
+        // SNMP: Report-PDU (0xA8) -> OpenProtected; GetResponse (0xA2, even 43B noSuchName) -> Open per Shadowserver
+        let snmp_report = [
+            0x30, 0x0F, 0x02, 0x01, 0x01, 0x04, 0x06, b'p', b'u', b'b', b'l', b'i', b'c', 0xA8,
+            0x02, 0x05, 0x00,
+        ];
+        assert_eq!(
+            assess_udp_response("snmp", 43, &snmp_report),
+            PortStatus::OpenProtected
+        );
+        let mut snmp_nosuchname = vec![
+            0x30, 0x29, 0x02, 0x01, 0x01, 0x04, 0x06, b'p', b'u', b'b', b'l', b'i', b'c', 0xA2,
+            0x1C,
+        ];
+        snmp_nosuchname.resize(43, 0);
+        assert_eq!(
+            assess_udp_response("snmp", 43, &snmp_nosuchname),
+            PortStatus::Open
+        );
+
+        // Memcached: bare "END\r\n" -> OpenProtected; "STAT ..." > 14B -> Open
+        assert_eq!(
+            assess_udp_response("memcached", 14, b"\x00\x00\x00\x00\x00\x01\x00\x00END\r\n"),
+            PortStatus::OpenProtected
+        );
+        assert_eq!(
+            assess_udp_response(
+                "memcached",
+                14,
+                b"\x00\x00\x00\x00\x00\x01\x00\x00STAT pid 123\r\nEND\r\n"
+            ),
+            PortStatus::Open
+        );
     }
 }

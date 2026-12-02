@@ -3,8 +3,8 @@
 /// Generate a terminal command to manually verify an amplification port finding.
 pub fn get_manual_command(service: &str, port: u16, protocol: &str) -> String {
     match service.to_uppercase().as_str() {
-        "QOTD" => "echo 'test' | nc -u -w 3 <IP> 17 | xxd".to_string(),
-        "CHARGEN" => "echo 'test' | nc -u -w 3 <IP> 19 | xxd".to_string(),
+        "QOTD" => "printf '\\r' | nc -u -w 3 <IP> 17 | xxd".to_string(),
+        "CHARGEN" => "printf '\\r' | nc -u -w 3 <IP> 19 | xxd".to_string(),
         "DNS" => "dig +short -t A google.com @<IP>".to_string(),
         "TFTP" => "tftp <IP> -c get a.pdf".to_string(),
         "RPC" => "rpcinfo -T udp -p <IP>".to_string(),
@@ -17,8 +17,8 @@ pub fn get_manual_command(service: &str, port: u16, protocol: &str) -> String {
         "SSDP" => "printf 'M-SEARCH * HTTP/1.1\\r\\nHost:239.255.255.250:1900\\r\\nST:upnp:rootdevice\\r\\nMan:\"ssdp:discover\"\\r\\nMX:3\\r\\n\\r\\n' | nc -u -w 3 <IP> 1900".to_string(),
         "ARMS" => "printf '\\x00\\x14\\x00\\x01\\x03' | nc -u -w 3 <IP> 3283 | xxd".to_string(),
         "MS-RDPEUDP" | "RDPEUDP" | "RDP-UDP" => "printf '\\x00\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x12\\x34\\x56\\x78\\xb0\\x04\\xb0\\x04' | nc -u -w 3 <IP> 3389 | xxd".to_string(),
-        "WS-DISCOVERY" | "WSDISCOVERY" | "WS-DISCOVER" => "printf '\\x3c\\xaa\\x3e\\x0a' | nc -u -w 3 <IP> 3702 | xxd".to_string(),
-        "SIP" | "VOIP" => "printf 'OPTIONS sip:ping@target SIP/2.0\\r\\nVia: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-ampscan-1\\r\\nMax-Forwards: 70\\r\\nFrom: <sip:scanner@ampscan>;tag=ampscan1\\r\\nTo: <sip:ping@target>\\r\\nCall-ID: 1-ampscan@127.0.0.1\\r\\nCSeq: 1 OPTIONS\\r\\nAccept: application/sdp\\r\\nContent-Length: 0\\r\\n\\r\\n' | nc -u -w 3 <IP> 5060".to_string(),
+        "WS-DISCOVERY" | "WSDISCOVERY" | "WS-DISCOVER" => "printf '<:/>\\n' | nc -u -w 3 <IP> 3702 | xxd".to_string(),
+        "SIP" | "VOIP" => "printf 'OPTIONS sip:ping@target SIP/2.0\\r\\nv: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-1\\r\\nf: <sip:a@a>;tag=1\\r\\nt: <sip:ping@target>\\r\\ni: 1@a\\r\\nCSeq: 1 OPTIONS\\r\\nMax-Forwards: 70\\r\\nAccept: application/sdp\\r\\nl: 0\\r\\n\\r\\n' | nc -u -w 3 <IP> 5060".to_string(),
         "MDNS" => {
             "dig +short +norecurse +noedns -p 5353 @<IP> -t PTR _services._dns-sd._udp.local"
                 .to_string()
@@ -83,7 +83,7 @@ mod tests {
         assert!(dvr.contains("printf '\\xff'"));
 
         let sip = get_manual_command("SIP", 5060, "udp");
-        assert!(sip.contains("Via: SIP/2.0/UDP 127.0.0.1:5060"));
+        assert!(sip.contains("v: SIP/2.0/UDP 127.0.0.1:5060"));
         assert!(sip.contains("Accept: application/sdp"));
 
         assert!(get_manual_command("HTTP", 80, "tcp").contains("curl"));
