@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-02
+
+### Changed
+- **`MT4145` (`4145/tcp`) SOCKS Classification (`src/scanner/probes/mod.rs`, `src/scanner/probes/transport.rs`)**:
+  - Any confirmed SOCKS4/5 daemon on `4145/tcp` (even when SOCKS5 replies `0x02`/`0xFF` auth/ACL required) now classifies as `PortStatus::Open` (`OPEN (VULNERABLE)`), since an active SOCKS daemon on `4145/tcp` is an indicator of potential MikroTik compromise; non-SOCKS TCP services/tarpits continue to map to `OpenProtected`.
+
+### Improved
+- **Manual Verification Procedures (`src/report/procedures.rs` & `README.md`)**:
+  - **`MT4145` (`4145/tcp`) & `MT5678` (`5678/tcp`)**: Replaced bare `nc -z` TCP connect checks with chained SOCKS5 greeting + SOCKS4 `CONNECT 0.0.0.0:0` hex verification (`| xxd`) using a single `<IP>` placeholder, distinguishing real SOCKS4/5 daemons from generic open ports/tarpits.
+  - **`DNS` (`53/udp`) & `mDNS` (`5353/udp`)**: Replaced `+short` with `+noall +comments +answer` so `status` (`NOERROR`/`REFUSED`) and `ra` (*Recursion Available*) flags are explicitly visible.
+  - **`SLP` (`427/udp`)**: Added `| xxd` output formatting so binary SLPv2 `SrvRply` headers do not dump raw bytes to the terminal.
+  - **`TFTP` (`69/udp`)**: Replaced `tftp <IP> -c get a.pdf` with portable `curl -v -m 3 tftp://<IP>/a.pdf -o /dev/null`, supporting RFC 1350 ephemeral response ports (`>1024/udp`) without writing files to disk.
+
 ## [1.6.0] - 2026-12-02
 
 ### Added

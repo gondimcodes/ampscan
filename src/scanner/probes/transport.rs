@@ -242,7 +242,7 @@ pub fn classify_socks5_reply(
             if treat_auth_as_open {
                 Some((
                     PortStatus::Open,
-                    "SOCKS5 daemon confirmed (auth/ACL - Meris IoC)",
+                    "SOCKS5 daemon confirmed (auth/ACL - possible compromise)",
                 ))
             } else {
                 Some((
@@ -373,7 +373,7 @@ mod tests {
             classify_socks5_reply(&[0x05, 0xFF], true),
             Some((
                 PortStatus::Open,
-                "SOCKS5 daemon confirmed (auth/ACL - Meris IoC)"
+                "SOCKS5 daemon confirmed (auth/ACL - possible compromise)"
             ))
         );
         // Non-SOCKS5 banners (HTTP/SSH) must return None

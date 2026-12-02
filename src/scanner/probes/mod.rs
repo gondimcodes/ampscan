@@ -36,7 +36,8 @@ pub async fn execute_probe(
                     http::execute_php_probe(ip, port_config.port, true, timeout, http_host).await;
                 (st, lat, Some(desc))
             } else if port_config.probe_type == "socks" || port_config.probe_type == "socks_meris" {
-                let treat_auth_as_open = port_config.probe_type == "socks_meris";
+                let treat_auth_as_open =
+                    port_config.probe_type == "socks_meris" || port_config.port == 4145;
                 let (st, lat, detail) = transport::execute_socks_probe(
                     ip,
                     port_config.port,
