@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-02
+
+### Changed
+- **Neutral Service Descriptions in PDF `Open/Protected` Sections (`src/report/mod.rs`)**:
+  - Added `sanitize_protected_service_label()` and `format_finding_description()` so every service rendered under **`Open/Protected Port Details`** and **`Open/Protected IP Details`** (all 27 default services, `HTTP`/`HTTPS`, and custom entries) displays a neutral open/protected description (e.g., `Domain Name System (Open/Protected service)`, `Open TCP service (Protected / non-SOCKS)` for `MT4145`/`MT5678`) instead of amplification/botnet vulnerability warnings.
+  - Preserved safe diagnostic telemetry (`[...]`) on per-IP entries and patched PHP version status (`Not Vulnerable`) in `Open/Protected IP Details`, while keeping port-level headings clean and normalized.
+- **`Manual Validation Procedures` Coverage for `Open/Protected` Findings (`src/report/mod.rs`)**:
+  - Added `collect_manual_validation_services()` to include both `PortStatus::Open` and `PortStatus::OpenProtected` services when rendering terminal verification commands (excluding `OpenNoPhp`, `Closed`, and `Inconclusive`), and updated the section intro text accordingly.
+
+### Tests
+- Expanded unit test suite to `64` passing tests (`test_open_protected_descriptions_are_neutral_across_all_services` verifying neutral phrasing across all 27 default ports, `HTTP`/`HTTPS`, and custom risky descriptions; `test_manual_validation_services_include_open_and_open_protected`).
+
 ## [1.6.1] - 2026-12-02
 
 ### Changed

@@ -312,7 +312,12 @@ pub fn generate_pdf(
             w.skip(BODY_LH);
         }
 
-        render_port_details_section(&mut w, "Vulnerable Port Details", &vuln_results);
+        render_port_details_section(
+            &mut w,
+            "Vulnerable Port Details",
+            &vuln_results,
+            &PortStatus::Open,
+        );
         render_ip_details_section(
             &mut w,
             "Vulnerable IP Details",
@@ -323,7 +328,12 @@ pub fn generate_pdf(
     }
 
     if prot_count > 0 {
-        render_port_details_section(&mut w, "Open/Protected Port Details", &prot_results);
+        render_port_details_section(
+            &mut w,
+            "Open/Protected Port Details",
+            &prot_results,
+            &PortStatus::OpenProtected,
+        );
         render_ip_details_section(
             &mut w,
             "Open/Protected IP Details",
@@ -334,12 +344,7 @@ pub fn generate_pdf(
     }
 
     // ── Manual Validation Procedures ───────────────────────────────
-    let open_services: std::collections::BTreeSet<(String, u16, String)> = report
-        .results
-        .iter()
-        .filter(|r| r.status == PortStatus::Open)
-        .map(|r| (r.service_name.clone(), r.port, r.protocol.clone()))
-        .collect();
+    let open_services = collect_manual_validation_services(&report.results);
 
     if !open_services.is_empty() {
         w.new_page();
@@ -351,7 +356,7 @@ pub fn generate_pdf(
         );
         w.hline();
         w.text(
-            "To manually verify the identified amplification ports, you can execute the following commands from a terminal:",
+            "To manually verify the identified open or vulnerable ports, you can execute the following commands from a terminal:",
             BODY_SIZE,
             BODY_LH,
             false,
@@ -481,16 +486,99 @@ pub fn generate_pdf(
     Ok(())
 }
 
+/// Collect all distinct `(service_name, port, protocol)` entries that belong to either
+/// `Vulnerable` (`Open`) or `Open/Protected` (`OpenProtected`) findings for manual validation.
+fn collect_manual_validation_services(
+    results: &[crate::scanner::result::ProbeResult],
+) -> std::collections::BTreeSet<(String, u16, String)> {
+    results
+        .iter()
+        .filter(|r| matches!(r.status, PortStatus::Open | PortStatus::OpenProtected))
+        .map(|r| (r.service_name.clone(), r.port, r.protocol.clone()))
+        .collect()
+}
+
+fn sanitize_protected_service_label(service_name: &str, base_desc: &str) -> String {
+    let upper = service_name.trim().to_uppercase();
+    match upper.as_str() {
+        "MT4145" | "MT5678" => "Open TCP service (Protected / non-SOCKS)".to_string(),
+        "HTTP" => "Hypertext Transfer Protocol (Open/Protected service)".to_string(),
+        "HTTPS" => "Hypertext Transfer Protocol Secure (Open/Protected service)".to_string(),
+        _ => {
+            let candidate = base_desc.split(" - ").next().unwrap_or(base_desc).trim();
+            let lower = candidate.to_ascii_lowercase();
+            let unsafe_hint = [
+                "amplif",
+                "vulnerab",
+                "botnet",
+                "meris",
+                "exploit",
+                "compromis",
+                "open proxy",
+                "attack",
+                "ddos",
+            ]
+            .iter()
+            .any(|kw| lower.contains(kw));
+            let label = if candidate.is_empty() || unsafe_hint {
+                service_name.trim()
+            } else {
+                candidate
+            };
+            format!("{} (Open/Protected service)", label)
+        }
+    }
+}
+
+/// Format a finding description safely depending on whether it belongs to the
+/// `Vulnerable` section or the `Open/Protected` section.
+fn format_finding_description(
+    result: &crate::scanner::result::ProbeResult,
+    is_protected_section: bool,
+    include_telemetry: bool,
+) -> String {
+    let (base, telemetry) = match result.description.split_once(" [") {
+        Some((b, rest)) => (b, Some(rest)),
+        None => (result.description.as_str(), None),
+    };
+
+    if !is_protected_section {
+        return if include_telemetry {
+            result.description.clone()
+        } else {
+            base.to_string()
+        };
+    }
+
+    let upper = result.service_name.trim().to_uppercase();
+    if include_telemetry
+        && matches!(upper.as_str(), "HTTP" | "HTTPS")
+        && result.description.contains("Not Vulnerable")
+    {
+        return result.description.clone();
+    }
+
+    let neutral = sanitize_protected_service_label(&result.service_name, base);
+    if include_telemetry {
+        if let Some(t) = telemetry {
+            return format!("{} [{}", neutral, t);
+        }
+    }
+    neutral
+}
+
 /// Render a per-port breakdown section (used for both Vulnerable and Open/Protected findings).
 fn render_port_details_section(
     w: &mut PdfWriter,
     title: &str,
     results: &[&crate::scanner::result::ProbeResult],
+    status_filter: &PortStatus,
 ) {
     w.new_page();
     w.text(title, HEADING_SIZE, HEADING_LH, true);
     w.hline();
 
+    let is_protected = *status_filter == PortStatus::OpenProtected;
     let mut by_port: std::collections::BTreeMap<
         (u16, String, String),
         (String, std::collections::BTreeSet<std::net::IpAddr>),
@@ -498,12 +586,7 @@ fn render_port_details_section(
 
     for r in results {
         let key = (r.port, r.protocol.to_uppercase(), r.service_name.clone());
-        let base_desc = r
-            .description
-            .split(" [")
-            .next()
-            .unwrap_or(&r.description)
-            .to_string();
+        let base_desc = format_finding_description(r, is_protected, false);
         let entry = by_port
             .entry(key)
             .or_insert_with(|| (base_desc, std::collections::BTreeSet::new()));
@@ -541,6 +624,7 @@ fn render_ip_details_section(
     w.text(title, HEADING_SIZE, HEADING_LH, true);
     w.hline();
 
+    let is_protected = *status_filter == PortStatus::OpenProtected;
     for target_ip in ips {
         w.ensure_space(SUBHEADING_LH + BODY_LH * 3.0);
         w.skip(4.0);
@@ -563,7 +647,8 @@ fn render_ip_details_section(
                 r.service_name
             );
             let desc_width = 115usize.saturating_sub(prefix.len()).max(40);
-            let desc_lines = wrap_text(&r.description, desc_width);
+            let formatted_desc = format_finding_description(r, is_protected, true);
+            let desc_lines = wrap_text(&formatted_desc, desc_width);
 
             if let Some(first) = desc_lines.first() {
                 w.text(&format!("{}{}", prefix, first), SMALL_SIZE, SMALL_LH, false);
@@ -779,5 +864,167 @@ mod tests {
         let bytes = std::fs::read(&tmp_pdf).expect("PDF readable");
         assert!(bytes.len() > 500);
         let _ = std::fs::remove_file(&tmp_pdf);
+    }
+
+    #[test]
+    fn test_open_protected_descriptions_are_neutral_across_all_services() {
+        let ip: IpAddr = "198.51.100.10".parse().unwrap();
+        let forbidden = [
+            "amplify",
+            "amplifies",
+            "amplifying",
+            "amplification",
+            "open resolvers",
+            "open proxy",
+            "botnet",
+            "meris",
+            "extremely dangerous",
+            "massive",
+            "exposes",
+            "compromised",
+        ];
+
+        for port_def in crate::db::default_ports::get_default_ports() {
+            let mut raw_desc = port_def.description.clone();
+            if port_def.name == "SIP" {
+                raw_desc.push_str(" [SIP/2.0 403 Forbidden | 199B -> 220B | BAF 1.11x]");
+            } else if matches!(port_def.name.as_str(), "MT4145" | "MT5678") {
+                raw_desc.push_str(" [TCP port open (non-SOCKS service)]");
+            }
+            let r = ProbeResult {
+                ip,
+                port: port_def.port,
+                protocol: port_def.protocol.clone(),
+                service_name: port_def.name.clone(),
+                description: raw_desc,
+                status: PortStatus::OpenProtected,
+                response_time_ms: Some(10),
+                timestamp: Utc::now(),
+            };
+
+            let port_hdr = format_finding_description(&r, true, false);
+            let ip_line = format_finding_description(&r, true, true);
+            assert!(
+                !port_hdr.contains(" ["),
+                "Port header for {} kept telemetry: {}",
+                port_def.name,
+                port_hdr
+            );
+            for rendered in [&port_hdr, &ip_line] {
+                let lower = rendered.to_ascii_lowercase();
+                assert!(
+                    lower.contains("open/protected") || lower.contains("protected"),
+                    "Missing protected label for {}: {}",
+                    port_def.name,
+                    rendered
+                );
+                for kw in forbidden {
+                    assert!(
+                        !lower.contains(kw),
+                        "Vulnerability phrasing '{}' leaked into Open/Protected for {}: {}",
+                        kw,
+                        port_def.name,
+                        rendered
+                    );
+                }
+            }
+        }
+
+        // Custom service whose entire text mentions amplification without " - "
+        let custom = ProbeResult {
+            ip,
+            port: 9999,
+            protocol: "udp".to_string(),
+            service_name: "CustomProto".to_string(),
+            description: "Exposed amplification vector without dash".to_string(),
+            status: PortStatus::OpenProtected,
+            response_time_ms: Some(5),
+            timestamp: Utc::now(),
+        };
+        assert_eq!(
+            format_finding_description(&custom, true, false),
+            "CustomProto (Open/Protected service)"
+        );
+
+        // Patched PHP preserves safe version details in IP list, but stays neutral in Port header
+        let php_ok = ProbeResult {
+            ip,
+            port: 443,
+            protocol: "tcp".to_string(),
+            service_name: "HTTPS".to_string(),
+            description: "PHP/8.5.13 detected (Fixed in >= 8.5.13) - Not Vulnerable to CVE-2026-109618 / CVE-2026-109619 / CVE-2026-126714".to_string(),
+            status: PortStatus::OpenProtected,
+            response_time_ms: Some(12),
+            timestamp: Utc::now(),
+        };
+        assert_eq!(
+            format_finding_description(&php_ok, true, false),
+            "Hypertext Transfer Protocol Secure (Open/Protected service)"
+        );
+        assert!(format_finding_description(&php_ok, true, true).contains("Not Vulnerable"));
+    }
+
+    #[test]
+    fn test_manual_validation_services_include_open_and_open_protected() {
+        let ip: IpAddr = "198.51.100.10".parse().unwrap();
+        let results = vec![
+            ProbeResult {
+                ip,
+                port: 53,
+                protocol: "udp".to_string(),
+                service_name: "DNS".to_string(),
+                description: "DNS".to_string(),
+                status: PortStatus::Open,
+                response_time_ms: Some(5),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip,
+                port: 5060,
+                protocol: "udp".to_string(),
+                service_name: "SIP".to_string(),
+                description: "SIP".to_string(),
+                status: PortStatus::OpenProtected,
+                response_time_ms: Some(7),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip,
+                port: 4145,
+                protocol: "tcp".to_string(),
+                service_name: "MT4145".to_string(),
+                description: "MT4145".to_string(),
+                status: PortStatus::OpenProtected,
+                response_time_ms: Some(9),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip,
+                port: 80,
+                protocol: "tcp".to_string(),
+                service_name: "HTTP".to_string(),
+                description: "Web server open, no PHP banner detected".to_string(),
+                status: PortStatus::OpenNoPhp,
+                response_time_ms: Some(4),
+                timestamp: Utc::now(),
+            },
+            ProbeResult {
+                ip,
+                port: 123,
+                protocol: "udp".to_string(),
+                service_name: "NTP".to_string(),
+                description: "NTP".to_string(),
+                status: PortStatus::Closed,
+                response_time_ms: None,
+                timestamp: Utc::now(),
+            },
+        ];
+
+        let services = collect_manual_validation_services(&results);
+        assert!(services.contains(&("DNS".to_string(), 53, "udp".to_string())));
+        assert!(services.contains(&("SIP".to_string(), 5060, "udp".to_string())));
+        assert!(services.contains(&("MT4145".to_string(), 4145, "tcp".to_string())));
+        assert!(!services.contains(&("HTTP".to_string(), 80, "tcp".to_string())));
+        assert!(!services.contains(&("NTP".to_string(), 123, "udp".to_string())));
     }
 }
