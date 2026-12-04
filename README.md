@@ -282,7 +282,7 @@ During each port scan, the status can be classified as:
 
 ## 🧪 Manual Verification Commands (All 27 Default Ports)
 
-Below is the complete list of standard POSIX command-line instructions to manually and independently verify any finding identified by AmpScan. Replace `<IP>` with the target host address:
+Below is the complete list of standard POSIX command-line instructions to manually and independently verify any finding identified by AmpScan. Replace `<IP>` with the target host address *(note: on Linux distros where `nc -u` closes on stdin EOF before a UDP reply arrives, replace `nc -u -w 3 <IP> <PORT>` with `socat -T 3 - UDP:<IP>:<PORT>`)*:
 
 | Service | Port/Proto | Amplification Factor | Manual Verification Command |
 |---|---|---|---|
@@ -290,10 +290,10 @@ Below is the complete list of standard POSIX command-line instructions to manual
 | **CHARGEN** | 19/udp | ~358x | `printf '\r' \| nc -u -w 3 <IP> 19 \| xxd` |
 | **DNS** | 53/udp | ~54x | `dig +noall +comments +answer -t A google.com @<IP>` |
 | **TFTP** | 69/udp | ~60x | `curl -v -m 3 tftp://<IP>/a.pdf -o /dev/null` |
-| **RPC (Portmapper)** | 111/udp | ~28x | `rpcinfo -T udp -p <IP>` |
+| **RPC (Portmapper)** | 111/udp | ~28x | `printf '\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x00\x01\x86\xa0\x00\x00\x00\x02\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00' \| nc -u -w 3 <IP> 111 \| xxd` |
 | **NTP** | 123/udp | ~556x | `printf '\x16\x02\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00' \| nc -u -w 3 <IP> 123 \| xxd` |
 | **NetBIOS** | 137/udp | ~4x | `printf '\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x20CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\x00\x00\x21\x00\x01' \| nc -u -w 3 <IP> 137 \| xxd` |
-| **SNMP** | 161/udp | ~6.3x | `snmpget -v 2c -c public <IP> iso.3.6.1.2.1.1.1.0` |
+| **SNMP** | 161/udp | ~6.3x | `printf '\x30\x29\x02\x01\x01\x04\x06\x70\x75\x62\x6c\x69\x63\xa0\x1c\x02\x04\x00\x00\x00\x01\x02\x01\x00\x02\x01\x00\x30\x0e\x30\x0c\x06\x08\x2b\x06\x01\x02\x01\x01\x01\x00\x05\x00' \| nc -u -w 3 <IP> 161 \| xxd` |
 | **XDMCP** | 177/udp | ~7x | `printf '\x00\x01\x00\x02\x00\x01\x00' \| nc -u -w 3 <IP> 177 \| xxd` |
 | **CLDAP** | 389/udp | ~70x | `printf '\x30\x25\x02\x01\x01\x63\x20\x04\x00\x0a\x01\x00\x0a\x01\x00\x02\x01\x00\x02\x01\x00\x01\x01\x00\x87\x0bobjectClass\x30\x00' \| nc -u -w 3 <IP> 389 \| xxd` |
 | **SLP** | 427/udp | ~2200x | `printf '\x02\x01\x00\x00\x36\x20\x00\x00\x00\x00\x00\x01\x00\x02\x65\x6e\x00\x00\x00\x15\x73\x65\x72\x76\x69\x63\x65\x3a\x73\x65\x72\x76\x69\x63\x65\x2d\x61\x67\x65\x6e\x74\x00\x07\x64\x65\x66\x61\x75\x6c\x74\x00\x00\x00\x00' \| nc -u -w 3 <IP> 427 \| xxd` |

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.3] - 2026-12-04
+
+### Fixed
+- **Copy-Paste-Safe `Manual Validation Procedures` in PDF Reports (`src/report/text.rs`, `src/report/procedures.rs`)**:
+  - Replaced plain whitespace splitting in `wrap_command()` with quote-aware `split_shell_tokens()`, ensuring `'...'` and `"..."` literals are never split mid-string and appending POSIX ` \` shell line continuations to wrapped lines (`<= 100` columns).
+  - Updated `get_manual_command()` to split long payloads (`RPC`, `SNMP`, `NETBIOS`, `RIPv1`, `LDAP`/`CLDAP`, `SLP`, `SSDP`, `STUN`, `SIP`, `CoAP`) into short `printf '%b'` quoted arguments, preserving single-datagram UDP transmission and eliminating bare `\n`/indentation corruption when copying multi-line commands from PDF viewers.
+  - Replaced external `rpcinfo -T udp -p` (`RPC`, which triggers TCP `111` in `libtirpc` when `-p` is used) and `snmpget` (`SNMP`) dependencies with standalone pure-UDP `printf '%b' ... | nc -u -w 3 ... | xxd` probes matching `build_rpc_payload()` and `build_snmp_payload()`.
+- **UDP `nc` vs `socat` Guidance (`src/report/mod.rs`, `README.md`)**:
+  - Added an inline tip under `Manual Validation Procedures` and in `README.md` noting `socat -T 3 - UDP:<IP>:<PORT>` as a drop-in fallback on systems where `nc -u` exits early on stdin EOF.
+
+### Tests
+- Expanded unit test suite to `66` passing tests (`test_wrap_command_preserves_single_quoted_tokens` and `test_wrapped_pdf_commands_never_break_quotes_and_preserve_payloads` verifying byte-for-byte payload integrity across all 27 default services after simulated PDF line wrapping).
+
 ## [1.6.2] - 2026-12-02
 
 ### Changed

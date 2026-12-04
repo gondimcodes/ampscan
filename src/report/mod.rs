@@ -361,6 +361,12 @@ pub fn generate_pdf(
             BODY_LH,
             false,
         );
+        for line in wrap_text(
+            "Tip: Multi-line commands include trailing '\\' shell continuations. If nc exits before receiving a UDP reply on your OS, substitute 'nc -u -w 3 <IP> <PORT>' with 'socat -T 3 - UDP:<IP>:<PORT>'.",
+            95,
+        ) {
+            w.text(&line, SMALL_SIZE, SMALL_LH, false);
+        }
         w.skip(4.0);
 
         for (service, port, protocol) in &open_services {
