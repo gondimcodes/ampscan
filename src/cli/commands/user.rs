@@ -4,21 +4,18 @@ use crate::cli::args::UserCommands;
 use crate::db::{user_repo, DbConn};
 use anyhow::Result;
 use colored::Colorize;
-use comfy_table::{modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Cell, Table};
+use comfy_table::Cell;
 
 pub fn cmd_user(db: &DbConn, cmd: &UserCommands) -> Result<()> {
     match cmd {
         UserCommands::List => {
             let users = user_repo::list_users(db)?;
-            let mut table = Table::new();
-            table
-                .load_preset(UTF8_FULL)
-                .apply_modifier(UTF8_ROUND_CORNERS)
-                .set_header(vec![
-                    Cell::new("ID"),
-                    Cell::new("Username"),
-                    Cell::new("Created at"),
-                ]);
+            let mut table = super::new_cli_table();
+            table.set_header(vec![
+                Cell::new("ID"),
+                Cell::new("Username"),
+                Cell::new("Created at"),
+            ]);
 
             for u in &users {
                 table.add_row(vec![

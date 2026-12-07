@@ -3,7 +3,7 @@ use crate::cli::args::PrefixCommands;
 use crate::db::{prefix_repo, DbConn};
 use anyhow::Result;
 use colored::Colorize;
-use comfy_table::{modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Cell, Color, Table};
+use comfy_table::{Cell, Color};
 
 pub fn cmd_prefix(db: &DbConn, cmd: &PrefixCommands) -> Result<()> {
     match cmd {
@@ -14,17 +14,14 @@ pub fn cmd_prefix(db: &DbConn, cmd: &PrefixCommands) -> Result<()> {
                 return Ok(());
             }
 
-            let mut table = Table::new();
-            table
-                .load_preset(UTF8_FULL)
-                .apply_modifier(UTF8_ROUND_CORNERS)
-                .set_header(vec![
-                    Cell::new("ID"),
-                    Cell::new("Prefix"),
-                    Cell::new("IPv"),
-                    Cell::new("Enabled"),
-                    Cell::new("Description"),
-                ]);
+            let mut table = super::new_cli_table();
+            table.set_header(vec![
+                Cell::new("ID"),
+                Cell::new("Prefix"),
+                Cell::new("IPv"),
+                Cell::new("Enabled"),
+                Cell::new("Description"),
+            ]);
 
             for p in &prefixes {
                 let status = if p.enabled {

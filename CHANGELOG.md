@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.4] - 2026-12-07
+
+### Fixed
+- **Dynamic Terminal Width Wrapping for CLI Tables (`src/cli/commands/`)**:
+  - Added shared `new_cli_table()` helper in `src/cli/commands/mod.rs` enabling `comfy_table::ContentArrangement::Dynamic` across `port list`, `prefix list`, `user list`, and `scan` terminal summary tables.
+  - Prevents horizontal line-wrap border corruption in `ampscan port list` when long protocol descriptions (`SIP` 135 chars, `DB2` 118 chars, `MSSQL` 97 chars, `STUN` 94 chars, `XDMCP` 92 chars) exceed the terminal width, wrapping text cleanly inside the `Description` cell while preserving narrow columns.
+
+### Security
+- **Dependency Advisory Fix (`Cargo.lock`)**:
+  - Upgraded `serde_json` from `1.0.151` to `1.0.157`, resolving `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650` (`0` vulnerabilities in `cargo audit`).
+
+### Tests
+- Expanded unit test suite to `67` passing tests (`test_port_list_table_wraps_within_terminal_width` verifying all 27 default ports render within `100` and `120` terminal columns without breaking `DVR-DHCPDiscover` or overflowing borders).
+
 ## [1.6.3] - 2026-12-04
 
 ### Fixed

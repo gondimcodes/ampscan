@@ -6,7 +6,7 @@ use crate::report;
 use crate::scanner::{self, ScanConfig};
 use anyhow::{Context, Result};
 use colored::Colorize;
-use comfy_table::{modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Cell, Color, Table};
+use comfy_table::{Cell, Color};
 use ipnet::IpNet;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -143,18 +143,15 @@ pub async fn cmd_scan(cli: &Cli, cmd: &ScanCommands) -> Result<()> {
             if !detected.is_empty() {
                 println!("\n{} Open ports found:", "ℹ".cyan().bold());
 
-                let mut table = Table::new();
-                table
-                    .load_preset(UTF8_FULL)
-                    .apply_modifier(UTF8_ROUND_CORNERS)
-                    .set_header(vec![
-                        Cell::new("IP").fg(Color::Cyan),
-                        Cell::new("Port").fg(Color::Cyan),
-                        Cell::new("Proto").fg(Color::Cyan),
-                        Cell::new("Service").fg(Color::Cyan),
-                        Cell::new("Status").fg(Color::Cyan),
-                        Cell::new("Time (ms)").fg(Color::Cyan),
-                    ]);
+                let mut table = super::new_cli_table();
+                table.set_header(vec![
+                    Cell::new("IP").fg(Color::Cyan),
+                    Cell::new("Port").fg(Color::Cyan),
+                    Cell::new("Proto").fg(Color::Cyan),
+                    Cell::new("Service").fg(Color::Cyan),
+                    Cell::new("Status").fg(Color::Cyan),
+                    Cell::new("Time (ms)").fg(Color::Cyan),
+                ]);
 
                 for r in &detected {
                     let (ip_cell, status_cell) = match r.status {
