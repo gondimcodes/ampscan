@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AmpScan — DDoS Amplification &amp; Exposed Service Auditor in Rust</title>
+  <meta name="description" content="High-performance Rust CLI &amp; TUI tool to audit IPv4/IPv6 networks for 27 DDoS amplification vectors, MikroTik SOCKS botnets, and passive PHP RCE risk." />
+
+  <!-- OpenGraph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://gondimcodes.github.io/ampscan/" />
+  <meta property="og:title" content="AmpScan — DDoS Amplification &amp; Network Security Auditor" />
+  <meta property="og:description" content="Fast Rust CLI &amp; TUI auditor for 27 DDoS amplification vectors, IPv4/IPv6 reachability, passive PHP RCE checks, SQLCipher storage, and executive PDF reports." />
+  <meta property="og:image" content="https://gondimcodes.github.io/ampscan/og-image.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="AmpScan — DDoS Amplification &amp; Network Security Auditor" />
+  <meta name="twitter:description" content="Audit IPv4/IPv6 networks for 27 DDoS amplification ports, Meris SOCKS botnets, and passive PHP RCE exposure." />
+  <meta name="twitter:image" content="https://gondimcodes.github.io/ampscan/og-image.png" />
+
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#">
+        <img src="favicon.svg" width="32" height="32" alt="AmpScan icon" />
+        <span>AmpScan</span>
+        <span class="brand-version">v1.6.5</span>
+      </a>
+      <nav class="nav" aria-label="Primary Navigation">
+        <a href="#quickstart">Quick Start</a>
+        <a href="#tui-tour">TUI Tour</a>
+        <a href="#architecture">Security &amp; Architecture</a>
+        <a href="#vectors">29 Probes</a>
+        <a href="#downloads">Downloads</a>
+      </nav>
+      <a class="btn btn-primary btn-sm" href="https://github.com/gondimcodes/ampscan" target="_blank" rel="noopener noreferrer">
+        View on GitHub
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" id="quickstart">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="dot"></span>
+            <span>Rust · IPv4 &amp; IPv6 · POSIX (Linux / macOS / FreeBSD)</span>
+          </div>
+          <h1>Audit DDoS amplification exposure in seconds.</h1>
+          <p class="hero-sub">
+            <strong>AmpScan</strong> is a high-concurrency CLI &amp; interactive TUI scanner built in Rust to uncover misconfigured UDP reflectors, MikroTik SOCKS proxies, and unpatched PHP HTTP/HTTPS endpoints — with encrypted SQLCipher storage and executive PDF reports.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#downloads">Download v1.6.5 Binary</a>
+            <a class="btn" href="#tui-tour">Explore Interactive TUI</a>
+            <a class="btn" href="https://github.com/gondimcodes/ampscan/blob/main/README.md" target="_blank" rel="noopener noreferrer">Full Manual (README)</a>
+          </div>
+          <div class="stat-strip">
+            <div class="stat-box">
+              <div class="stat-val">27 + 2</div>
+              <div class="stat-lbl">DDoS + Web Probes</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val">Zero-DB</div>
+              <div class="stat-lbl">Instant Ad-Hoc Scans</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val">AES-256</div>
+              <div class="stat-lbl">SQLCipher + Argon2id</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val">5 Targets</div>
+              <div class="stat-lbl">Linux, macOS, FreeBSD</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cli-card" aria-label="Interactive CLI Examples">
+          <div class="cli-card-header">
+            <div class="traffic" aria-hidden="true">
+              <span class="r"></span><span class="y"></span><span class="g"></span>
+            </div>
+            <span class="mono" style="font-size:0.78rem;color:#94a3b8;">ampscan — quick try</span>
+          </div>
+          <div class="mode-tabs" role="tablist">
+            <button class="mode-tab active" data-mode="single" type="button">Single IP (Zero-DB)</button>
+            <button class="mode-tab" data-mode="cidr" type="button">CIDR + PHP Check</button>
+            <button class="mode-tab" data-mode="vhost" type="button">CDN / SNI Vhost</button>
+            <button class="mode-tab" data-mode="tui" type="button">TUI + PDF Report</button>
+          </div>
+          <div class="cli-body">
+            <div class="cmd-box"><code id="cli-command">sudo ampscan scan single 198.51.100.10 --timeout 2</code><button class="copy-btn" id="copy-cli-btn" type="button">Copy</button></div>
+            <p class="cli-note" id="cli-note">
+              Zero-DB mode: tests all 27 default DDoS amplification &amp; botnet ports against a single IPv4/IPv6 target with no database or credentials.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="tui-tour">
+      <div class="container">
+        <div class="section-head">
+          <h2>Interactive Terminal UI (TUI) &amp; CLI Showcase</h2>
+          <p>Switch between the six real-time <code>ratatui</code> TUI views and dynamic CLI table output.</p>
+        </div>
+
+        <div class="tui-tabs" role="tablist">
+          <button class="tui-tab active" data-view="dashboard" type="button">[1] Dashboard</button>
+          <button class="tui-tab" data-view="results" type="button">[2] Results Viewer</button>
+          <button class="tui-tab" data-view="cidr" type="button">[3] CIDR Scan</button>
+          <button class="tui-tab" data-view="target" type="button">[4] Target Scan</button>
+          <button class="tui-tab" data-view="ports" type="button">[5] Port Database</button>
+          <button class="tui-tab" data-view="settings" type="button">[6] Settings</button>
+          <button class="tui-tab" data-view="cli" type="button">CLI &amp; PDF Output</button>
+        </div>
+
+        <div class="tui-stage">
+          <div class="tui-meta">
+            <div>
+              <h3 id="tui-title">1. Dashboard ([Tab] View 1)</h3>
+              <p id="tui-desc">Live scan gauge, Vulnerable / Open-Protected / No-PHP / Closed counts, scan duration, parameters, and real-time probe activity stream.</p>
+            </div>
+          </div>
+          <div class="tui-frame">
+            <img id="tui-image" src="assets/tui_dashboard.png" alt="AmpScan TUI Dashboard screen" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <h2>Security-First Engineering &amp; Result Classification</h2>
+          <p>Built for ISP, SOC, and infrastructure audits with deterministic memory bounds, encrypted storage, and Shadowserver-aligned validators.</p>
+        </div>
+
+        <div class="cards" style="margin-bottom:24px;">
+          <article class="card">
+            <div class="card-tag">Storage &amp; Auth</div>
+            <h3>SQLCipher AES-256 + Argon2id</h3>
+            <p>Database files are pre-created with <code>0600</code> permissions, credentials are wrapped in <code>zeroize::Zeroizing&lt;String&gt;</code>, and both CLI and TUI authenticate before starting the async Tokio runtime.</p>
+          </article>
+          <article class="card">
+            <div class="card-tag">Network Engine</div>
+            <h3>Acquire-Before-Spawn &amp; ICMP Streaming</h3>
+            <p>Bounded Tokio semaphore concurrency prevents file descriptor exhaustion (<code>ulimit -n</code>), while per-IP ICMP Echo streaming distinguishes unreachable hosts from closed ports.</p>
+          </article>
+          <article class="card">
+            <div class="card-tag">Reporting</div>
+            <h3>Executive PDFs &amp; Copy-Paste Safe Procedures</h3>
+            <p>Generates A4 PDF audit reports with <code>O_NOFOLLOW</code> + <code>0600</code> permissions, separate <em>Vulnerable</em> vs <em>Open/Protected</em> sections, and verified POSIX manual reproduction commands.</p>
+          </article>
+        </div>
+
+        <div class="status-list">
+          <div class="status-item">
+            <div class="status-title st-open">Open (Vulnerable)</div>
+            <p style="margin:0;color:var(--text-muted);font-size:0.86rem;">Confirmed amplification payload, open SOCKS4/5 proxy, or unpatched PHP version banner.</p>
+          </div>
+          <div class="status-item">
+            <div class="status-title st-prot">Open / Protected</div>
+            <p style="margin:0;color:var(--text-muted);font-size:0.86rem;">Port responds safely: DNS <code>RA=0</code>, NTP <code>E=1</code> refusal, low-BAF SIP/CoAP/SLP, non-SOCKS TCP, or patched PHP.</p>
+          </div>
+          <div class="status-item">
+            <div class="status-title st-nophp">Open (No PHP)</div>
+            <p style="margin:0;color:var(--text-muted);font-size:0.86rem;">HTTP/HTTPS port 80/443 is open without an exposed PHP version header (<code>expose_php = Off</code>).</p>
+          </div>
+          <div class="status-item">
+            <div class="status-title st-closed">Closed</div>
+            <p style="margin:0;color:var(--text-muted);font-size:0.86rem;">Target host responded on ICMP Echo or another port (including TCP RST), confirming liveness.</p>
+          </div>
+          <div class="status-item">
+            <div class="status-title st-inconc">Inconclusive</div>
+            <p style="margin:0;color:var(--text-muted);font-size:0.86rem;">Host remained completely silent across all UDP/TCP probes and ICMP Echo requests.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="vectors">
+      <div class="container">
+        <div class="section-head">
+          <h2>Supported Vectors (27 Default + 2 Passive Web Probes)</h2>
+          <p>Aligned with Shadowserver, CISA, and NETSCOUT DDoS advisories, plus optional passive HTTP/HTTPS PHP RCE detection.</p>
+        </div>
+
+        <div class="filter-bar">
+          <input id="vector-search" class="search-input" type="search" placeholder="Filter by port, service, or keyword (e.g. dns, 11211, socks)..." aria-label="Filter vectors" />
+          <div class="filter-pills">
+            <button class="pill active" data-proto="all" type="button">All (29)</button>
+            <button class="pill" data-proto="udp" type="button">UDP (25)</button>
+            <button class="pill" data-proto="tcp" type="button">TCP (2)</button>
+            <button class="pill" data-proto="web" type="button">Passive PHP (2)</button>
+          </div>
+          <span id="vectors-count" class="mono" style="font-size:0.82rem;color:var(--text-muted);">29 of 29 probes shown</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Port</th>
+                <th>Proto</th>
+                <th>Service</th>
+                <th>Factor / Mode</th>
+                <th>Validation Scope</th>
+                <th>Manual Verification</th>
+              </tr>
+            </thead>
+            <tbody id="vectors-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="downloads">
+      <div class="container">
+        <div class="section-head">
+          <h2>Pre-Compiled Releases (v1.6.5) &amp; Source Build</h2>
+          <p>Download release binaries directly from GitHub Releases or compile locally with Rust &amp; Cargo.</p>
+        </div>
+
+        <div class="dl-grid" style="margin-bottom:24px;">
+          <div class="dl-card">
+            <div>
+              <h3>Linux x86_64</h3>
+              <div class="dl-target">x86_64-unknown-linux-gnu</div>
+            </div>
+            <a class="btn btn-sm" href="https://github.com/gondimcodes/ampscan/releases/download/v1.6.5/ampscan-v1.6.5-x86_64-unknown-linux-gnu.tar.gz">Download .tar.gz</a>
+          </div>
+          <div class="dl-card">
+            <div>
+              <h3>Linux ARM64</h3>
+              <div class="dl-target">aarch64-unknown-linux-gnu</div>
+            </div>
+            <a class="btn btn-sm" href="https://github.com/gondimcodes/ampscan/releases/download/v1.6.5/ampscan-v1.6.5-aarch64-unknown-linux-gnu.tar.gz">Download .tar.gz</a>
+          </div>
+          <div class="dl-card">
+            <div>
+              <h3>macOS Apple Silicon</h3>
+              <div class="dl-target">aarch64-apple-darwin</div>
+            </div>
+            <a class="btn btn-sm" href="https://github.com/gondimcodes/ampscan/releases/download/v1.6.5/ampscan-v1.6.5-aarch64-apple-darwin.tar.gz">Download .tar.gz</a>
+          </div>
+          <div class="dl-card">
+            <div>
+              <h3>macOS Intel</h3>
+              <div class="dl-target">x86_64-apple-darwin</div>
+            </div>
+            <a class="btn btn-sm" href="https://github.com/gondimcodes/ampscan/releases/download/v1.6.5/ampscan-v1.6.5-x86_64-apple-darwin.tar.gz">Download .tar.gz</a>
+          </div>
+          <div class="dl-card">
+            <div>
+              <h3>FreeBSD x86_64</h3>
+              <div class="dl-target">x86_64-unknown-freebsd</div>
+            </div>
+            <a class="btn btn-sm" href="https://github.com/gondimcodes/ampscan/releases/download/v1.6.5/ampscan-v1.6.5-x86_64-unknown-freebsd.tar.gz">Download .tar.gz</a>
+          </div>
+        </div>
+
+        <div class="cli-card">
+          <div class="cli-card-header">
+            <span class="mono" style="font-size:0.82rem;color:#cbd5e1;">Build from Source (Rust Edition 2021)</span>
+            <a href="https://github.com/gondimcodes/ampscan/releases/tag/v1.6.5" target="_blank" rel="noopener noreferrer" style="font-size:0.82rem;">All Release Notes &rarr;</a>
+          </div>
+          <div class="cli-body">
+            <pre class="cmd-box" style="margin:0;padding-right:14px;">git clone https://github.com/gondimcodes/ampscan
+cd ampscan
+cargo build --release
+sudo cp target/release/ampscan /usr/local/bin/</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>AmpScan</strong> · GPL-3.0 License · Created by Marcelo Gondim
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;">
+        <a href="https://github.com/gondimcodes/ampscan" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://codeberg.org/gondim/ampscan" target="_blank" rel="noopener noreferrer">Codeberg Mirror</a>
+        <a href="https://github.com/gondimcodes/ampscan/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/gondimcodes/ampscan/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security Policy</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
